@@ -700,7 +700,26 @@ test("acceptance 17: retry spacing uses a fake clock and three calls drop the bo
 });
 
 test("acceptance 18: a CLI drop still blocks that bot and keeps its model", () => {
-  const state = baseState();
+  const base = baseState();
+  const state = {
+    ...base,
+    agents: base.agents.map((agent) =>
+      agent.id === "agent-exec"
+        ? {
+            ...agent,
+            model: {
+              provider: "claude",
+              modelId: "claude-sonnet",
+              channel: "cli" as const,
+              credentialRef: "cli:claude:agent-exec",
+              availability: "ok" as const,
+              checkedAt: "2026-11-13T00:00:00.000Z",
+              checkError: null,
+            },
+          }
+        : agent,
+    ),
+  };
   const worker = state.agents.find((agent) => agent.id === "agent-exec");
   assert.ok(worker);
   const plan = planDropAgent(worker, state.agents, "2026-11-13T03:00:00.000Z");

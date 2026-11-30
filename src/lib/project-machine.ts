@@ -1,12 +1,19 @@
 import type {
   Agent,
   AuthRequest,
+  PermissionMode,
   Role,
   Session,
   SessionMessage,
   Task,
   User,
 } from "./domain/types";
+import type {
+  HarnessEvent,
+  HarnessStatus,
+  HarnessTurnSummary,
+  PendingApprovalItem,
+} from "./harness/protocol";
 import {
   DEFAULT_CHECK_INTERVAL,
   availabilityHint,
@@ -85,6 +92,9 @@ export interface MachineState {
   notice: { projectId: string; text: string } | null;
   selectedSessionId: string | null;
   submitAttempted?: boolean;
+  harnessStatus?: HarnessStatus;
+  harnessEvents?: HarnessEvent[];
+  activeTurns?: Record<string, HarnessTurnSummary>;
 }
 
 export interface BotDraft {
@@ -170,7 +180,13 @@ export type ProjectAction =
     }
   | { type: "add-usage"; projectId: string; amount: number }
   | { type: "simulate-ci"; projectId: string }
-  | { type: "clear-notice" };
+  | { type: "clear-notice" }
+  | { type: "set-agent-permission-mode"; agentId: string; permissionMode: PermissionMode }
+  | { type: "set-session-permission-mode"; sessionId: string; permissionMode: PermissionMode }
+  | { type: "set-harness-status"; status: HarnessStatus }
+  | { type: "harness-event"; event: HarnessEvent }
+  | { type: "sync-harness-pending"; requests: PendingApprovalItem[] }
+  | { type: "update-turn-summary"; turn: HarnessTurnSummary };
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -438,6 +454,36 @@ export function applyProjectAction<T extends MachineState>(state: T, action: Pro
       return simulateCi(state, action.projectId);
     case "clear-notice":
       return { ...state, notice: null };
+    case "set-agent-permission-mode":
+      return {
+        ...state,
+        agents: state.agents.map((agent) =>
+          agent.id === action.agentId ? { ...agent, permissionMode: action.permissionMode } : agent,
+        ),
+      };
+    case "set-session-permission-mode":
+      return {
+        ...state,
+        sessions: state.sessions.map((session) =>
+          session.id === action.sessionId
+            ? { ...session, permissionMode: action.permissionMode }
+            : session,
+        ),
+      };
+    case "set-harness-status":
+      return { ...state, harnessStatus: action.status };
+    case "harness-event":
+      return applyHarnessEvent(state, action.event);
+    case "sync-harness-pending":
+      return syncHarnessPending(state, action.requests);
+    case "update-turn-summary":
+      return {
+        ...state,
+        activeTurns: {
+          ...(state.activeTurns ?? {}),
+          [action.turn.turnId]: action.turn,
+        },
+      };
     default:
       return state;
   }
@@ -467,7 +513,13 @@ export function isProjectAction(action: { type: string }): action is ProjectActi
     action.type === "set-agent-model" ||
     action.type === "add-usage" ||
     action.type === "simulate-ci" ||
-    action.type === "clear-notice"
+    action.type === "clear-notice" ||
+    action.type === "set-agent-permission-mode" ||
+    action.type === "set-session-permission-mode" ||
+    action.type === "set-harness-status" ||
+    action.type === "harness-event" ||
+    action.type === "sync-harness-pending" ||
+    action.type === "update-turn-summary"
   );
 }
 
@@ -1655,4 +1707,291 @@ export function dispatchTrace(project: Project | undefined, agentName: string, n
     actorId: project?.leadAgentId ?? "",
     summary: `${LEAD}把差事派给 ${agentName}。`,
   };
+}
+
+function upsertAuthFromPending<T extends MachineState>(
+  state: T,
+  item: {
+    requestId: string;
+    sessionId: string;
+    turnId: string;
+    projectId: string;
+    agentId: string;
+    taskId?: string;
+    toolName: string;
+    risk: AuthRequest["risk"];
+    actionType: AuthRequest["actionType"];
+    title: string;
+    summary: string;
+    scope: string;
+    impact: string;
+    argsPreview: Record<string, unknown>;
+    at: string;
+  },
+): T {
+  const project = state.projects.find((p) => p.id === item.projectId);
+  const existing = state.auths.find((a) => a.harnessRequestId === item.requestId);
+  const nextCard: AuthRequest = {
+    id: existing?.id ?? `auth-${item.requestId}`,
+    title: item.title,
+    summary: item.summary,
+    risk: item.risk,
+    requesterId: project?.ownerUserId ?? state.users[0]?.id ?? "user-duty",
+    taskId: item.taskId ?? existing?.taskId ?? "",
+    createdAt: existing?.createdAt ?? item.at,
+    state: existing?.state ?? "pending",
+    scope: item.scope,
+    impact: item.impact,
+    projectId: item.projectId,
+    actionType: item.actionType,
+    harnessRequestId: item.requestId,
+    toolName: item.toolName,
+    sessionId: item.sessionId,
+    turnId: item.turnId,
+    argsPreview: item.argsPreview,
+  };
+  const auths = existing
+    ? state.auths.map((a) => (a.harnessRequestId === item.requestId ? nextCard : a))
+    : [nextCard, ...state.auths];
+  const tasks = item.taskId
+    ? state.tasks.map((task) =>
+        task.id === item.taskId ? { ...task, status: "pending_auth" as const, updatedAt: item.at } : task,
+      )
+    : state.tasks;
+  return { ...state, auths, tasks };
+}
+
+function syncHarnessPending<T extends MachineState>(state: T, requests: PendingApprovalItem[]): T {
+  let next = state;
+  for (const req of requests) {
+    next = upsertAuthFromPending(next, {
+      ...req,
+      at: req.createdAt,
+    });
+  }
+  return next;
+}
+
+function applyHarnessEvent<T extends MachineState>(state: T, event: HarnessEvent): T {
+  const existingEvents = state.harnessEvents ?? [];
+  if (
+    existingEvents.some(
+      (item) =>
+        item.id === event.id ||
+        (item.sessionId === event.sessionId && item.seq === event.seq && item.seq > 0),
+    )
+  ) {
+    return state;
+  }
+
+  let next: T = {
+    ...state,
+    harnessEvents: [...existingEvents, event].slice(-200),
+  };
+
+  const project = next.projects.find((item) => item.id === event.projectId);
+  const agent = next.agents.find((item) => item.id === event.agentId);
+  const currentTurns = { ...(next.activeTurns ?? {}) };
+  const existingTurn = currentTurns[event.turnId];
+  const agentMode = agent?.permissionMode ?? "ask";
+  const ensureTurn = (
+    status: HarnessTurnSummary["status"],
+  ): HarnessTurnSummary => ({
+    turnId: event.turnId,
+    sessionId: event.sessionId,
+    projectId: event.projectId,
+    agentId: event.agentId,
+    taskId: event.taskId ?? existingTurn?.taskId,
+    status,
+    permissionMode: existingTurn?.permissionMode ?? agentMode,
+    startedAt: existingTurn?.startedAt ?? event.at,
+    updatedAt: event.at,
+  });
+
+  if (event.type === "item.started") {
+    const turnStatus: HarnessTurnSummary["status"] =
+      event.status === "paused"
+        ? "paused"
+        : event.status === "resumed"
+          ? "running"
+          : existingTurn?.status ?? "running";
+    currentTurns[event.turnId] = ensureTurn(turnStatus);
+    next = { ...next, activeTurns: currentTurns };
+
+    if (event.itemKind === "user_message" || event.itemKind === "assistant_message") {
+      const text = typeof event.payload?.text === "string" ? event.payload.text : event.summary;
+      const msgId = `hmsg-${event.id}`;
+      if (!next.messages.some((m) => m.id === msgId)) {
+        const message: SessionMessage =
+          event.itemKind === "user_message"
+            ? {
+                id: msgId,
+                sessionId: event.sessionId,
+                kind: "directive",
+                role: "负责人",
+                authorName: "你",
+                at: event.at,
+                body: text,
+                fresh: true,
+              }
+            : {
+                id: msgId,
+                sessionId: event.sessionId,
+                kind: "note",
+                role: agent?.role ?? "协调",
+                authorName: agent?.name ?? LEAD,
+                at: event.at,
+                body: text,
+                fresh: true,
+              };
+        next = {
+          ...next,
+          messages: [...next.messages, message],
+          sessions: next.sessions.map((s) =>
+            s.id === event.sessionId
+              ? { ...s, updatedAt: event.at, preview: text.slice(0, 80) }
+              : s,
+          ),
+        };
+      }
+      return next;
+    }
+
+    if (event.itemKind === "worker_report" && project) {
+      const inbox = ensureLeadInbox(next.sessions, project, event.at);
+      const lead = next.agents.find((a) => a.id === project.leadAgentId);
+      const msgId = `hreport-${event.id}`;
+      const reportText =
+        typeof event.payload?.report === "string" ? event.payload.report : event.summary;
+      if (!next.messages.some((m) => m.id === msgId)) {
+        const leadNote: SessionMessage = {
+          id: msgId,
+          sessionId: inbox.sessionId,
+          kind: "note",
+          role: "负责人",
+          authorName: lead?.name ?? LEAD,
+          at: event.at,
+          body: `${agent?.name ?? WORKER} 禀报：${reportText}`,
+          fresh: true,
+          source: { label: `${WORKER}禀报`, taskId: event.taskId },
+        };
+        next = {
+          ...next,
+          sessions: inbox.sessions.map((s) =>
+            s.id === inbox.sessionId
+              ? { ...s, updatedAt: event.at, unread: true, preview: event.summary }
+              : s,
+          ),
+          messages: [...next.messages, leadNote],
+          traces: [
+            ...next.traces,
+            {
+              id: `htrace-${event.id}`,
+              projectId: event.projectId,
+              at: event.at,
+              kind: "notify",
+              actorId: event.agentId,
+              summary: event.summary,
+            },
+          ],
+        };
+      }
+      return next;
+    }
+
+    if (event.itemKind === "tool_call" || event.itemKind === "delegation") {
+      const traceId = `htrace-${event.id}`;
+      if (!next.traces.some((t) => t.id === traceId)) {
+        next = {
+          ...next,
+          traces: [
+            ...next.traces,
+            {
+              id: traceId,
+              projectId: event.projectId,
+              at: event.at,
+              kind: event.itemKind === "delegation" ? "dispatch" : "model_call",
+              actorId: event.agentId,
+              summary: event.summary,
+            },
+          ],
+        };
+      }
+    }
+    return next;
+  }
+
+  if (event.type === "request.opened") {
+    currentTurns[event.turnId] = ensureTurn("awaiting_approval");
+    next = { ...next, activeTurns: currentTurns };
+    return upsertAuthFromPending(next, event);
+  }
+
+  if (event.type === "request.resolved") {
+    currentTurns[event.turnId] = ensureTurn(
+      event.decision === "rejected" ? "rejected" : "running",
+    );
+    const auths = next.auths.map((item) =>
+      item.harnessRequestId === event.requestId
+        ? { ...item, state: event.decision, scope: event.scope ?? item.scope }
+        : item,
+    );
+    const matched = next.auths.find((item) => item.harnessRequestId === event.requestId);
+    const targetTaskId = event.taskId ?? matched?.taskId;
+    const tasks = targetTaskId
+      ? next.tasks.map((task) => {
+          if (task.id !== targetTaskId) return task;
+          const status =
+            event.decision === "rejected" ? ("blocked" as const) : ("active" as const);
+          return { ...task, status, updatedAt: event.at };
+        })
+      : next.tasks;
+    return { ...next, activeTurns: currentTurns, auths, tasks };
+  }
+
+  if (event.type === "turn.completed") {
+    currentTurns[event.turnId] = ensureTurn(event.outcome);
+    next = {
+      ...next,
+      activeTurns: currentTurns,
+      traces: [
+        ...next.traces,
+        {
+          id: `htrace-${event.id}`,
+          projectId: event.projectId,
+          at: event.at,
+          kind: "model_call",
+          actorId: event.agentId,
+          summary: `${agent?.name ?? LEAD} 本轮${event.outcome === "completed" ? "办结" : "停止"}（${event.outcome}）`,
+        },
+      ],
+    };
+    if (event.usage && project) {
+      next = addTokens(next, project, event.usage, event.at);
+    }
+    if (event.taskId) {
+      const completed = event.outcome === "completed";
+      next = {
+        ...next,
+        tasks: next.tasks.map((task) =>
+          task.id === event.taskId
+            ? {
+                ...task,
+                status: completed ? ("pending_review" as const) : ("blocked" as const),
+                reportBody: completed ? event.finalText ?? task.reportBody : task.reportBody,
+                blockReason: completed
+                  ? undefined
+                  : event.error?.message ?? event.finalText ?? "本轮未完成",
+                modelRun: undefined,
+                lastReportAt: completed ? event.at : task.lastReportAt,
+                updatedAt: event.at,
+              }
+            : task,
+        ),
+      };
+    }
+    return next;
+  }
+
+  return next;
 }

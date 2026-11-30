@@ -21,6 +21,9 @@ export interface User {
 export const ROLES = ["研究", "执行", "审阅", "协调"] as const;
 export type Role = (typeof ROLES)[number];
 
+export const PERMISSION_MODES = ["ask", "auto_edit", "delegate", "full_access"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
 export interface Agent {
   id: Id;
   name: string;
@@ -35,6 +38,8 @@ export interface Agent {
   /** lead and watchdog true. Workers are fixed false. */
   canTalkToUser?: boolean;
   runtime?: "ready" | "blocked";
+  /** Default tool approval level for this agent. Defaults to "ask". */
+  permissionMode?: PermissionMode;
   /** Set when a model switch fails. The current model stays; this is the rejected one. */
   modelSwitchAttempt?: {
     provider: string;
@@ -83,6 +88,10 @@ export interface Task {
   /** Set while an api_key call is waiting. Cleared when the call settles. Not a redispatch. */
   modelRun?: "pending";
   runNonce?: number;
+  /** Inherited approval level when dispatched to a worker or lead. */
+  permissionMode?: PermissionMode;
+  /** Active or last harness turn ID associated with this task. */
+  turnId?: Id;
 }
 
 export type Risk = "low" | "medium" | "high";
@@ -104,6 +113,12 @@ export interface AuthRequest {
   projectId: Id;
   /** Outbound monitor fires on pending items whose action is send. */
   actionType: "send" | "merge" | "push" | "other";
+  /** Links this UI approval card to a live harness request gate. */
+  harnessRequestId?: Id;
+  toolName?: string;
+  sessionId?: Id;
+  turnId?: Id;
+  argsPreview?: Record<string, unknown>;
 }
 
 export interface Session {
@@ -116,6 +131,8 @@ export interface Session {
   preview: string;
   /** Lead inbox receives Watchdog notices and forwarded requests. */
   channel?: "lead" | "work";
+  /** Session-level override for tool approval level. */
+  permissionMode?: PermissionMode;
 }
 
 interface MessageBase {

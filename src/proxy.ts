@@ -9,6 +9,11 @@ import { NextResponse, type NextRequest } from "next/server";
 export function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const isDev = process.env.NODE_ENV === "development";
+  const host = (request.headers.get("host") ?? "").split(":")[0]?.toLowerCase() ?? "";
+  const isLocal = isDev || host === "127.0.0.1" || host === "localhost";
+  const connectSrc = isLocal
+    ? "connect-src 'self' http://127.0.0.1:* http://localhost:*"
+    : "connect-src 'self'";
   const contentSecurityPolicy = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
@@ -19,7 +24,7 @@ export function proxy(request: NextRequest) {
     "base-uri 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
-    "connect-src 'self'",
+    connectSrc,
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);

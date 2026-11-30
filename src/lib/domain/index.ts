@@ -4,6 +4,7 @@ export type {
   AuthRequest,
   AuthState,
   Id,
+  PermissionMode,
   Risk,
   Role,
   Session,
@@ -12,7 +13,7 @@ export type {
   TaskStatus,
   User,
 } from "./types";
-export { ARTIFACTS, ROLES } from "./types";
+export { ARTIFACTS, PERMISSION_MODES, ROLES } from "./types";
 export type {
   AgentRuntime,
   Alert,

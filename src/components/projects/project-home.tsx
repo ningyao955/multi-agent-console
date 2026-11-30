@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/console/empty-state";
 import { useRouter } from "next/navigation";
 import { useConsole } from "@/lib/console-store";
-import type { Agent } from "@/lib/domain";
+import { PERMISSION_MODES, type Agent, type PermissionMode } from "@/lib/domain";
 import {
   botStatusLine,
   chatSpeakerLabel,
@@ -36,6 +36,9 @@ import {
   NOTIFY_LEAD_ONLY,
   NOTIFY_USER_ONLY,
   PATROL_EVENT,
+  PERMISSION_MODE_HINT,
+  PERMISSION_MODE_LABEL,
+  PERMISSION_MODE_TITLE,
   SCAN_ONCE,
   WATCHDOG,
   WORKER,
@@ -506,11 +509,13 @@ function BotCard({
   reportsTo?: string;
   onRecover: () => void;
 }) {
+  const { dispatch } = useConsole();
   const model = agent.model;
   const role = agent.projectRole;
   const [pending, setPending] = useState(false);
   const source = useKeySource(model?.provider ?? "");
   const keyLine = agentKeyLine(model, source);
+  const permMode = agent.permissionMode ?? "ask";
   return (
     <article className="team-card" data-role={role ?? "worker"}>
       <header className="card-head">
@@ -534,6 +539,33 @@ function BotCard({
       <AgentModelStatus agent={agent} />
       {role === "worker" && agent.canTalkToUser === false ? (
         <span className="t-sm muted">向{displayAgentName(reportsTo) || LEAD}禀报，不直接对你发言</span>
+      ) : null}
+      {role !== "watchdog" ? (
+        <div className="field">
+          <label className="t-sm muted" htmlFor={`perm-${agent.id}`}>
+            {PERMISSION_MODE_TITLE}
+          </label>
+          <select
+            id={`perm-${agent.id}`}
+            data-testid={`agent-permission-${agent.id}`}
+            className="console-control"
+            value={permMode}
+            title={PERMISSION_MODE_HINT[permMode]}
+            onChange={(event) =>
+              dispatch({
+                type: "set-agent-permission-mode",
+                agentId: agent.id,
+                permissionMode: event.target.value as PermissionMode,
+              })
+            }
+          >
+            {PERMISSION_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {PERMISSION_MODE_LABEL[mode]}
+              </option>
+            ))}
+          </select>
+        </div>
       ) : null}
       <div className="card-actions">
         <ModelSwitch agent={agent} />

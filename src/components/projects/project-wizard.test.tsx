@@ -43,7 +43,24 @@ const router = {
 async function renderWizard() {
   const dom = installDom();
   resetWizardDraft();
-  updateWizardDraft({ step: 3, maxStep: 3, name: "译馆", goal: "译稿", leadName: "宗主" });
+  const readyApiModel = {
+    provider: "deepseek",
+    modelId: "deepseek-flash",
+    channel: "api_key" as const,
+    credentialRef: "key:deepseek",
+    availability: "ok" as const,
+    checkedAt: "2026-11-13T00:00:00.000Z",
+    checkError: null,
+  };
+  updateWizardDraft({
+    step: 3,
+    maxStep: 3,
+    name: "译馆",
+    goal: "译稿",
+    leadName: "宗主",
+    leadModel: readyApiModel,
+    watchdogModel: readyApiModel,
+  });
   setProviderTransport(
     async () => new Response(JSON.stringify({ credentials: [] }), { status: 200, headers: { "content-type": "application/json" } }),
   );

@@ -1,0 +1,211 @@
+import type { Agent, AuthRequest, AuthState, PermissionMode, Risk } from "@/lib/domain/types";
+import type { InvokeError, TokenUsage } from "@/lib/providers/types";
+
+/**
+ * Browser-safe harness protocol definitions shared between the Next.js UI
+ * and the local 127.0.0.1 Node harness runtime. Must never import node:* modules.
+ */
+
+export const DEFAULT_HARNESS_PORT = 3141;
+export const DEFAULT_HARNESS_URL = `http://127.0.0.1:${DEFAULT_HARNESS_PORT}`;
+
+export type ToolName =
+  | "read_file"
+  | "list_dir"
+  | "write_file"
+  | "edit_file"
+  | "run_command"
+  | "web_fetch"
+  | "github_api"
+  | "delegate_task";
+
+export type HarnessStatus = "checking" | "connected" | "offline" | "web_only";
+
+export type HarnessItemKind =
+  | "user_message"
+  | "assistant_message"
+  | "tool_call"
+  | "tool_result"
+  | "delegation"
+  | "worker_report"
+  | "status";
+
+export type HarnessItemStatus = "running" | "completed" | "failed" | "paused" | "resumed";
+
+export interface HarnessEventBase {
+  seq: number;
+  id: string;
+  sessionId: string;
+  turnId: string;
+  projectId: string;
+  agentId: string;
+  taskId?: string;
+  at: string;
+}
+
+export interface ItemStartedEvent extends HarnessEventBase {
+  type: "item.started";
+  itemKind: HarnessItemKind;
+  status?: HarnessItemStatus;
+  toolName?: ToolName;
+  toolCallId?: string;
+  summary: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface RequestOpenedEvent extends HarnessEventBase {
+  type: "request.opened";
+  requestId: string;
+  toolName: ToolName;
+  toolCallId: string;
+  risk: Risk;
+  actionType: AuthRequest["actionType"];
+  title: string;
+  summary: string;
+  scope: string;
+  impact: string;
+  argsPreview: Record<string, unknown>;
+}
+
+export interface RequestResolvedEvent extends HarnessEventBase {
+  type: "request.resolved";
+  requestId: string;
+  decision: Exclude<AuthState, "pending">;
+  scope?: string;
+  resolvedBy: "user" | "policy";
+}
+
+export type TurnOutcome = "completed" | "rejected" | "failed" | "cancelled";
+
+export interface TurnCompletedEvent extends HarnessEventBase {
+  type: "turn.completed";
+  outcome: TurnOutcome;
+  finalText?: string;
+  usage: TokenUsage | null;
+  error?: InvokeError;
+}
+
+export type HarnessEvent =
+  | ItemStartedEvent
+  | RequestOpenedEvent
+  | RequestResolvedEvent
+  | TurnCompletedEvent;
+
+export type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never;
+export type HarnessEventInput = DistributiveOmit<HarnessEvent, "seq">;
+
+export interface HarnessWorkerSpec {
+  id: string;
+  name: string;
+  role: Agent["role"];
+  duty?: string;
+  projectRole: "worker";
+  reportsTo: string;
+  canTalkToUser: false;
+  permissionMode?: PermissionMode;
+  model: {
+    provider: string;
+    modelId: string;
+    channel: "api_key" | "cli";
+    credentialRef: string;
+  };
+}
+
+export interface HarnessAgentSpec {
+  id: string;
+  name: string;
+  role: Agent["role"];
+  duty?: string;
+  projectRole: "lead" | "worker" | "watchdog";
+  reportsTo?: string;
+  canTalkToUser?: boolean;
+  permissionMode?: PermissionMode;
+  model: {
+    provider: string;
+    modelId: string;
+    channel: "api_key" | "cli";
+    credentialRef: string;
+  };
+}
+
+export interface HarnessHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface StartTurnRequest {
+  projectId: string;
+  sessionId: string;
+  taskId?: string;
+  agent: HarnessAgentSpec;
+  workers?: HarnessWorkerSpec[];
+  userText: string;
+  systemPrompt?: string;
+  history?: HarnessHistoryMessage[];
+  permissionMode?: PermissionMode;
+  workspaceDir?: string;
+  maxSteps?: number;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+}
+
+export interface StartTurnResponse {
+  turnId: string;
+  sessionId: string;
+  status: "running";
+  permissionMode: PermissionMode;
+}
+
+export interface ResolveRequestBody {
+  decision: Exclude<AuthState, "pending">;
+  scope?: string;
+}
+
+export interface PendingApprovalItem {
+  requestId: string;
+  sessionId: string;
+  turnId: string;
+  projectId: string;
+  agentId: string;
+  taskId?: string;
+  toolName: ToolName;
+  toolCallId: string;
+  risk: Risk;
+  actionType: AuthRequest["actionType"];
+  title: string;
+  summary: string;
+  scope: string;
+  impact: string;
+  argsPreview: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface HarnessTurnSummary {
+  turnId: string;
+  sessionId: string;
+  projectId: string;
+  agentId: string;
+  taskId?: string;
+  status: "running" | "paused" | "awaiting_approval" | "completed" | "rejected" | "failed" | "cancelled";
+  permissionMode: PermissionMode;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface HarnessHealth {
+  ok: true;
+  service: "yishitang-harness";
+  version: string;
+  workspaceRoot: string;
+  dataDir: string;
+  activeTurns: number;
+  pendingRequests: number;
+}
+
+export function resolveEffectivePermissionMode(
+  sessionMode?: PermissionMode,
+  agentMode?: PermissionMode,
+  inheritedMode?: PermissionMode,
+): PermissionMode {
+  return sessionMode ?? inheritedMode ?? agentMode ?? "ask";
+}

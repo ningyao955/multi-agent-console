@@ -34,7 +34,7 @@ export function ApprovalsPlaceholder() {
 export function ApprovalsView({ projectId }: { projectId: string }) {
   const params = useSearchParams();
   const focus = params.get("focus");
-  const { state, dispatch, hydrated } = useConsole();
+  const { state, hydrated, resolveAuth } = useConsole();
   const located = state.auths.find((item) => item.id === focus);
   const focusSegment = located
     ? located.state === "pending"
@@ -127,11 +127,9 @@ export function ApprovalsView({ projectId }: { projectId: string }) {
                   scopeError={scopeError && scopeEditId === auth.id}
                   onApprove={() => {
                     if (auth.risk === "high") setConfirmId(auth.id);
-                    else dispatch({ type: "resolve-auth", id: auth.id, decision: "approved" });
+                    else void resolveAuth(auth.id, "approved");
                   }}
-                  onReject={() =>
-                    dispatch({ type: "resolve-auth", id: auth.id, decision: "rejected" })
-                  }
+                  onReject={() => void resolveAuth(auth.id, "rejected")}
                   onToggleScope={() => {
                     setScopeError(false);
                     if (scopeEditId === auth.id) {
@@ -150,12 +148,7 @@ export function ApprovalsView({ projectId }: { projectId: string }) {
                       setScopeError(true);
                       return;
                     }
-                    dispatch({
-                      type: "resolve-auth",
-                      id: auth.id,
-                      decision: "scope_changed",
-                      scope: scopeText.trim(),
-                    });
+                    void resolveAuth(auth.id, "scope_changed", scopeText.trim());
                     setScopeEditId(null);
                   }}
                 />
@@ -175,7 +168,7 @@ export function ApprovalsView({ projectId }: { projectId: string }) {
         auth={confirm}
         onApprove={() => {
           if (!confirm) return;
-          dispatch({ type: "resolve-auth", id: confirm.id, decision: "approved" });
+          void resolveAuth(confirm.id, "approved");
           setConfirmId(null);
         }}
         onClose={() => setConfirmId(null)}
@@ -222,6 +215,12 @@ function PendingCard({
       <div className="t-sm">{RISK_LABEL[auth.risk]}</div>
       <h2 className="auth-title">{auth.title}</h2>
       <p className="auth-summary">{auth.summary}</p>
+      {auth.toolName ? (
+        <pre className="auth-args mono">
+          {auth.toolName}
+          {auth.argsPreview ? ` ${JSON.stringify(auth.argsPreview)}` : ""}
+        </pre>
+      ) : null}
       <div className="auth-meta tabular">
         <span>申请人 {requester ?? "未知"}</span>
         <span>任务 {taskGoal ?? "未挂任务"}</span>

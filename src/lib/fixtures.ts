@@ -8,7 +8,7 @@ import type {
   User,
 } from "./domain";
 import { defaultMonitors, type Project } from "./domain/project";
-import { SEED_CHECKED_AT, checkBindingSync, specializeCliRef } from "./providers";
+import { SEED_CHECKED_AT } from "./providers";
 import { APPROVAL, APPROVE, DISPATCH_SHORT, LEAD, RESULT, RISK, SESSION, WATCHDOG, WORKER } from "./ui-terms";
 
 export const currentUserId = "user-duty";
@@ -20,16 +20,16 @@ export const users: User[] = [
   { id: "user-review", name: "审阅席" },
 ];
 
-function cliModel(provider: string, modelId: string, agentId: string): ModelBinding {
-  return checkBindingSync(
-    {
-      provider,
-      modelId,
-      channel: "cli",
-      credentialRef: specializeCliRef(`cli:${provider}`, agentId),
-    },
-    SEED_CHECKED_AT,
-  );
+function apiModel(provider: string, modelId: string): ModelBinding {
+  return {
+    provider,
+    modelId,
+    channel: "api_key",
+    credentialRef: `key:${provider}`,
+    availability: "ok",
+    checkedAt: SEED_CHECKED_AT,
+    checkError: null,
+  };
 }
 
 export const agents: Agent[] = [
@@ -40,7 +40,7 @@ export const agents: Agent[] = [
     duty: "项目负责人。统一对接用户，分派并复核。",
     projectId: demoProjectId,
     projectRole: "lead",
-    model: cliModel("claude", "claude-sonnet", "agent-coord"),
+    model: apiModel("deepseek", "deepseek-flash"),
     canTalkToUser: true,
     runtime: "ready",
   },
@@ -51,7 +51,7 @@ export const agents: Agent[] = [
     duty: "调研",
     projectId: demoProjectId,
     projectRole: "worker",
-    model: cliModel("ollama", "llama3", "agent-research"),
+    model: apiModel("openai", "gpt-4.1"),
     reportsTo: "agent-coord",
     canTalkToUser: false,
     runtime: "ready",
@@ -63,7 +63,7 @@ export const agents: Agent[] = [
     duty: "执行",
     projectId: demoProjectId,
     projectRole: "worker",
-    model: cliModel("claude", "claude-sonnet", "agent-exec"),
+    model: apiModel("anthropic", "claude-sonnet"),
     reportsTo: "agent-coord",
     canTalkToUser: false,
     runtime: "ready",
@@ -75,7 +75,7 @@ export const agents: Agent[] = [
     duty: "质检",
     projectId: demoProjectId,
     projectRole: "worker",
-    model: cliModel("ollama", "llama3", "agent-review"),
+    model: apiModel("deepseek", "deepseek-v4-pro"),
     reportsTo: "agent-coord",
     canTalkToUser: false,
     runtime: "ready",
@@ -87,7 +87,7 @@ export const agents: Agent[] = [
     duty: "只谈进度、异常和偏航",
     projectId: demoProjectId,
     projectRole: "watchdog",
-    model: cliModel("claude", "claude-sonnet", "agent-watchdog"),
+    model: apiModel("deepseek", "deepseek-flash"),
     canTalkToUser: true,
     runtime: "ready",
   },

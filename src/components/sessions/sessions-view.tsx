@@ -2,29 +2,85 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { RoleChip } from "@/components/console/role-chip";
 import { StatusChip } from "@/components/console/status-chip";
 import { DataPlaceholder } from "@/components/console/data-placeholder";
 import { showUnreadDot } from "@/lib/console-ready";
 import { useConsole } from "@/lib/console-store";
-import type { SessionMessage } from "@/lib/domain";
+import { PERMISSION_MODES, type PermissionMode, type SessionMessage } from "@/lib/domain";
 import { formatStamp } from "@/lib/format";
-import { CONTEXT, displayAgentName } from "@/lib/ui-terms";
+import {
+  CANCEL_TURN,
+  CONTEXT,
+  DESKTOP_REQUIRED,
+  HARNESS_DESKTOP_HINT,
+  LEAD_INPUT_PLACEHOLDER,
+  PAUSE_TURN,
+  PERMISSION_MODE_LABEL,
+  PERMISSION_MODE_TITLE,
+  RESUME_TURN,
+  SEND_MESSAGE,
+  displayAgentName,
+} from "@/lib/ui-terms";
 import { useMinWidth } from "@/lib/use-min-width";
 
 type Pane = "threads" | "timeline" | "context";
 
 export function SessionsView({ projectId }: { projectId: string }) {
-  const { state, dispatch, hydrated } = useConsole();
+  const { state, dispatch, hydrated, sendLeadMessage, pauseTurn, resumeTurn, cancelTurn } = useConsole();
   const wide = useMinWidth(1024);
   const [pane, setPane] = useState<Pane>("timeline");
+  const [draft, setDraft] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  const project = state.projects.find((item) => item.id === projectId);
+  const lead = state.agents.find((item) => item.id === project?.leadAgentId);
   const sessions = state.sessions.filter((item) => item.projectId === projectId);
   const session =
     sessions.find((item) => item.id === state.selectedSessionId) ?? sessions[0] ?? null;
   const threadMessages = state.messages.filter((item) => item.sessionId === session?.id);
   const message =
     threadMessages.find((item) => item.id === state.selectedMessageId) ?? null;
+
+  const harnessStatus = state.harnessStatus ?? "offline";
+  const isHarnessReady = harnessStatus === "connected";
+  const sessionEvents = (state.harnessEvents ?? []).filter(
+    (event) =>
+      event.sessionId === session?.id &&
+      event.type === "item.started" &&
+      event.itemKind !== "user_message" &&
+      event.itemKind !== "assistant_message",
+  );
+  const activeTurn = session
+    ? Object.values(state.activeTurns ?? {})
+        .filter(
+          (turn) =>
+            turn.sessionId === session.id &&
+            (turn.status === "running" ||
+              turn.status === "paused" ||
+              turn.status === "awaiting_approval"),
+        )
+        .at(-1) ?? null
+    : null;
+  const effectivePerm = session?.permissionMode ?? lead?.permissionMode ?? "ask";
+
+  async function handleSend() {
+    if (!session || !draft.trim() || !isHarnessReady || sending) return;
+    setSendError(null);
+    setSending(true);
+    try {
+      const text = draft.trim();
+      setDraft("");
+      await sendLeadMessage(projectId, session.id, text);
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "发送失败");
+    } finally {
+      setSending(false);
+    }
+  }
 
   if (!hydrated) {
     return (
@@ -86,7 +142,64 @@ export function SessionsView({ projectId }: { projectId: string }) {
           <p className="pane-title">始末 <span className="pane-sub">时间线</span></p>
           {session ? (
             <>
-              <div className="timeline-head">{session.title}</div>
+              <div className="timeline-head timeline-head-row">
+                <span>{session.title}</span>
+                <div className="timeline-head-controls">
+                  <label className="t-xs muted" htmlFor="session-perm-select">
+                    {PERMISSION_MODE_TITLE}
+                  </label>
+                  <select
+                    id="session-perm-select"
+                    data-testid="session-permission-select"
+                    className="console-control"
+                    value={effectivePerm}
+                    onChange={(event) =>
+                      dispatch({
+                        type: "set-session-permission-mode",
+                        sessionId: session.id,
+                        permissionMode: event.target.value as PermissionMode,
+                      })
+                    }
+                  >
+                    {PERMISSION_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {PERMISSION_MODE_LABEL[mode]}
+                      </option>
+                    ))}
+                  </select>
+                  {activeTurn ? (
+                    <div className="inline-actions">
+                      {activeTurn.status === "paused" ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          data-testid="resume-turn-btn"
+                          onClick={() => void resumeTurn(activeTurn.turnId)}
+                        >
+                          {RESUME_TURN}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          data-testid="pause-turn-btn"
+                          onClick={() => void pauseTurn(activeTurn.turnId)}
+                        >
+                          {PAUSE_TURN}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        data-testid="cancel-turn-btn"
+                        onClick={() => void cancelTurn(activeTurn.turnId)}
+                      >
+                        {CANCEL_TURN}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
               <div className="timeline-body">
                 {threadMessages.map((item) => (
                   <MessageBlock
@@ -100,7 +213,44 @@ export function SessionsView({ projectId }: { projectId: string }) {
                     }}
                   />
                 ))}
+                {sessionEvents.map((evt) => (
+                  <div key={evt.id} className="harness-step" data-kind={evt.type === "item.started" ? evt.itemKind : evt.type}>
+                    <span className="t-xs muted tabular">{formatStamp(evt.at)}</span>
+                    <span className="t-sm">{evt.type === "item.started" ? evt.summary : ""}</span>
+                  </div>
+                ))}
               </div>
+              <form
+                className="timeline-compose"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleSend();
+                }}
+              >
+                {!isHarnessReady ? (
+                  <p className="t-xs muted" data-testid="harness-desktop-note">
+                    <strong>{DESKTOP_REQUIRED}</strong> · {HARNESS_DESKTOP_HINT}
+                  </p>
+                ) : null}
+                {sendError ? <p className="field-error">{sendError}</p> : null}
+                <div className="timeline-compose-row">
+                  <Input
+                    aria-label="对宗主发话"
+                    data-testid="lead-chat-input"
+                    placeholder={isHarnessReady ? LEAD_INPUT_PLACEHOLDER : `${DESKTOP_REQUIRED}：启动本机引擎后可实时对话`}
+                    value={draft}
+                    disabled={!isHarnessReady || sending}
+                    onChange={(event) => setDraft(event.target.value)}
+                  />
+                  <Button
+                    type="submit"
+                    data-testid="lead-chat-send"
+                    disabled={!isHarnessReady || sending || draft.trim().length === 0}
+                  >
+                    {SEND_MESSAGE}
+                  </Button>
+                </div>
+              </form>
             </>
           ) : (
             <div className="empty">
