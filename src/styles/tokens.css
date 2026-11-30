@@ -1,0 +1,100 @@
+/*
+  Visual tokens. Halden names (--panel, --line, --text, --soft, --ease, --morph)
+  are the source values. Older console names (--g-app, --ink, …) point at them
+  so existing components pick up the same palette. Color literals stay in this file.
+*/
+
+:root {
+  --halden-ink: #0b1013;
+  --panel: rgba(14, 19, 23, 0.84);
+  --panel-solid: #10161b;
+  --panel-menu: rgba(12, 16, 20, 0.98);
+  --line: rgba(255, 255, 255, 0.08);
+  --hover: rgba(255, 255, 255, 0.065);
+  --text: #ffffff;
+  --soft: rgba(255, 255, 255, 0.74);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --morph: 0.5s;
+  --on-light: #0b0f12;
+  --card-veil: rgba(255, 255, 255, 0.045);
+  --cta: #ffffff;
+  --cta-hover: #e9eef0;
+  --menu-btn-bg: rgba(255, 255, 255, 0.12);
+  --hero-fallback: #1b2a30;
+  --hero-shade:
+    linear-gradient(to bottom, rgba(6, 10, 12, 0.35) 0%, rgba(6, 10, 12, 0) 22%),
+    linear-gradient(to top, rgba(6, 9, 11, 0.8) 0%, rgba(6, 9, 11, 0.25) 30%, rgba(6, 9, 11, 0) 55%);
+  --cue: rgba(255, 255, 255, 0.92);
+  --cue-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
+
+  --g-app: var(--halden-ink);
+  --g-panel: var(--panel-solid);
+  --g-rail: #1a2228;
+  --ink: var(--text);
+  --muted: rgba(255, 255, 255, 0.6);
+  --faint: rgba(255, 255, 255, 0.6);
+  --hair: rgba(255, 255, 255, 0.16);
+  --control-border: rgba(255, 255, 255, 0.45);
+  --rule-zhu: rgba(255, 255, 255, 0.12);
+  --action: #8ec8f0;
+  --action-hover: #b7def6;
+  --on-action: #0b0f12;
+  --seal: var(--danger);
+  --radius: 10px;
+  --radius-chip: 999px;
+  --shadow-float: 0 30px 70px -25px rgba(0, 0, 0, 0.65), 0 2px 10px rgba(0, 0, 0, 0.2);
+  --paper-sheen: transparent;
+  --paper-fiber-x: transparent;
+  --paper-fiber-y: transparent;
+  --hover-ink: var(--hover);
+  --selected: rgba(255, 255, 255, 0.1);
+  --hair-strong: rgba(255, 255, 255, 0.32);
+  --transition-ui: 160ms ease-out;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  --font-serif: "Geist", "Inter", system-ui, "WenQuanYi Micro Hei", "Droid Sans Fallback", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Menlo", "Consolas", "Noto Sans Mono CJK SC", monospace;
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-md: 15px;
+  --font-lg: 17px;
+  --font-xl: 20px;
+  --font-2xl: 24px;
+
+  /* Lightened so status text stays >= 4.5:1 on --panel-solid. Chips still carry a word. */
+  --status-draft: #d5d0c6;
+  --status-active: #9fd4ef;
+  --status-pending-auth: #f0c56a;
+  --status-blocked: #ffb0a4;
+  --status-pending-review: #c9cbf5;
+  --status-done: #9ee0c0;
+  --status-rejected: #d2cdc4;
+  --status-scope: #c5d4e4;
+  --amber-solid: #f0c56a;
+  --danger: #ffb0a4;
+
+  --background: var(--g-app);
+  --foreground: var(--ink);
+  --card: var(--g-panel);
+  --card-foreground: var(--ink);
+  --popover: var(--g-panel);
+  --popover-foreground: var(--ink);
+  --primary: var(--cta);
+  --primary-foreground: var(--on-light);
+  --secondary: var(--g-rail);
+  --secondary-foreground: var(--ink);
+  --muted-foreground: var(--muted);
+  --accent: var(--hover);
+  --accent-foreground: var(--ink);
+  --destructive: var(--danger);
+  --border: var(--control-border);
+  --input: var(--control-border);
+  --ring: var(--text);
+}

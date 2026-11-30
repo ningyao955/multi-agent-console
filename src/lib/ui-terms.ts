@@ -1,0 +1,208 @@
+/**
+ * Display copy only. Data fields, storage keys, and MessageBase.role stay as stored.
+ * Safe on the server and the client: no window, clock, or locale.
+ */
+
+export const BRAND = "议事堂";
+export const BRAND_MODERN = "指挥台";
+export const SEAL = "宗";
+
+export const LEAD = "宗主";
+export const WORKER = "子弟";
+export const WATCHDOG = "护法";
+export const AGENT = "门人";
+export const YOU = "你";
+export const SYSTEM = "系统";
+export const PATROL = "巡查";
+export const PATROL_MODERN = "监测组";
+export const SUPERVISOR = "督办";
+
+export const LEGACY_LEAD_NAME = "负责人";
+export const LEGACY_WATCHDOG_NAME = "Watchdog";
+
+export const PROJECT = "宗门";
+export const PROJECT_MODERN = "项目";
+export const NEW_PROJECT = "新立宗门";
+export const NEW_PROJECT_SHORT = "立宗";
+export const FOUND_PROJECT = "立宗";
+
+export const TASK = "差事";
+export const TASK_MODERN = "任务";
+export const DISPATCH = "派差事";
+export const DISPATCH_SHORT = "派差";
+
+export const SESSION = "议事";
+export const SESSION_MODERN = "会话";
+export const THREAD = "议题";
+export const TIMELINE = "始末";
+export const CONTEXT = "案头";
+
+export const APPROVAL = "批阅";
+export const APPROVAL_MODERN = "授权";
+export const APPROVE = "准";
+export const REJECT = "驳回";
+export const CHANGE_SCOPE = "改范围";
+
+export const CONNECTIONS = "通联";
+export const CONNECTIONS_MODERN = "连接";
+
+export const TRACE = "行迹";
+export const TRACE_MODERN = "Trace";
+export const ARCHIVE = "宗卷";
+export const ALERT = "警讯";
+export const TEAM = "门人";
+export const DRILL = "演练";
+export const LOADING = "展卷中…";
+export const CHECK = "查验";
+export const CHECKING = "查验中";
+export const RECHECK = "重新查验";
+export const CHECK_FAILED = "查验未过";
+export const SWITCH_MODEL = "换模型";
+export const MORE = "更多设置";
+export const GUARD_STEP = "护法与巡查";
+export const CONFIRM_STEP = "确认立宗";
+export const SCAN_ONCE = "巡查一遍";
+export const THINK_AGAIN = "再想想";
+export const TASK_SHEET = "差事详情";
+export const NEW_TASK_SHEET = "派差事";
+export const SEARCH_TASKS = "搜索所求、督办";
+export const NOTIFY_BOTH = "你和宗主";
+export const NOTIFY_USER_ONLY = "只通知你";
+export const NOTIFY_LEAD_ONLY = "只通知宗主";
+export const RISK = { high: "高危", medium: "中危", low: "低危" } as const;
+export const LEAD_DUTY = "统领本宗，对接你，分派并复核。";
+export const WATCHDOG_DUTY = "只看进度、异常和偏离";
+export const DRILL_CI = "演练：CI 失败";
+export const DRILL_USAGE = "演练：记一笔超量用量";
+export const DRILL_RECHECK = "演练：修复并重新查验";
+export const SCAN_WHILE_CLOSED = "护法已关闭，巡查全部停用，这次巡查不产生巡查事件。";
+export const PATROL_EVENT = "巡查事件";
+export const PROJECT_NAME = "宗门名";
+export const PROJECT_BRIEF = "宗门简要";
+export const MARK_DRIFT = "标为偏离所求";
+export const MARKED_DRIFT = "已标为偏离所求";
+
+export const STATUS = {
+  draft: "草拟",
+  active: "办理中",
+  pending_auth: "待批阅",
+  blocked: "受阻",
+  pending_review: "待复核",
+  done: "办结",
+} as const;
+
+export const STATUS_MODERN = {
+  draft: "草稿",
+  active: "进行中",
+  pending_auth: "待授权",
+  blocked: "阻塞",
+  pending_review: "待质检",
+  done: "完成",
+} as const;
+
+export const AVAILABILITY = {
+  ok: "可用",
+  missing_cli: "缺 CLI",
+  missing_key: "缺密钥",
+  unverified: "未查验",
+} as const;
+
+/** Swappable BYOK copy. U10–U13 can replace these strings without moving call sites. */
+export const NO_KEY_HINT = "在通联里填自己的密钥。";
+export const KEY_FORMAT = "密钥格式不对";
+export const KEY_STORED = "已存";
+export const KEY_SAVE = "存入";
+export const KEY_REPLACE = "替换";
+export const KEY_CLEAR = "清除";
+export const KEY_CANCEL = "作罢";
+export const KEY_BROWSER_NOTE = "密钥只存在本浏览器，不上传保存。换浏览器或清除浏览器数据后需要重填。";
+export const KEY_PLACEHOLDER = "粘贴密钥";
+export const KEY_CLEAR_ALL = "全部清除";
+export const KEY_CLEARED = "已清除。";
+
+export const MONITOR_LABEL = {
+  progress: "逾期未报",
+  drift: "偏离所求",
+  auth_pending: "批阅逾时",
+  outbound: "外发文书",
+  error: "运行出错",
+  ci: "CI 失败",
+  cost: "耗用",
+} as const;
+
+export const RESULT = {
+  approved: "已准",
+  rejected: "已驳",
+  scope_changed: "已改范围",
+} as const;
+
+export const RESULT_MODERN = {
+  approved: "已批准",
+  rejected: "已拒绝",
+  scope_changed: "已改范围",
+} as const;
+
+export const TASK_LABEL = {
+  goal: "所求",
+  role: "职司",
+  ownerId: "督办",
+  artifact: "呈交",
+  agentId: "承办",
+} as const;
+
+export const TASK_LABEL_MODERN = {
+  goal: "目标",
+  role: "角色",
+  ownerId: "负责人（人）",
+  artifact: "输出物",
+  agentId: "执行 Agent",
+} as const;
+
+export const BLOCKED_PREFIX = "受阻：";
+export const BANNER_MARK = "讯：";
+export const BANNER_UNREACHABLE = "讯：暂时无法确认通联状态。";
+export const STORED_UNREACHABLE = "服务端不可达";
+
+export const TRACE_WATCHDOG_DOWN = "巡查记录：护法已掉线。";
+export const TRACE_WATCHDOG_BACK = "巡查记录：护法已恢复。";
+export const TRACE_NOTIFY = "护法通知了";
+export const NOTIFY_USER = "你";
+export const NOTIFY_LEAD = "宗主";
+
+export const OPEN_MENU = "打开菜单";
+export const MENU_PROJECTS = "打开宗门";
+export const MENU_TASKS = "打开差事";
+export const MENU_APPROVALS = "打开批阅";
+export const SCROLL_CUE = "向下";
+export const HERO_IMAGE_LABEL = "阳光照在冰蚀山谷和辫状河上，远处是层叠的山";
+export const EMPTY_PROJECTS = "还没有宗门";
+export const EMPTY_TASKS = "没有差事";
+export const EMPTY_APPROVALS = "没有待批阅";
+
+export const ADD_CUSTOM_WORKER = "加自定义子弟";
+export const WORKER_DUTY_HINT = "例如：翻译、数据分析、客服";
+export const WORKER_NAME_REQUIRED = "填写名称。";
+
+export function displayProjectRole(role: string | null | undefined): string {
+  if (role === "lead") return LEAD;
+  if (role === "watchdog") return WATCHDOG;
+  return WORKER;
+}
+
+export function displayAgentName(name: string | null | undefined): string {
+  if (name === LEGACY_LEAD_NAME) return LEAD;
+  if (name === LEGACY_WATCHDOG_NAME) return WATCHDOG;
+  return name ?? "";
+}
+
+export function displayRole(role: string | null | undefined): string {
+  if (role === LEGACY_LEAD_NAME || role === "lead") return LEAD;
+  if (role === LEGACY_WATCHDOG_NAME || role === "watchdog") return WATCHDOG;
+  return role ?? "";
+}
+
+export function displayBanner(text: string): string {
+  if (text === STORED_UNREACHABLE) return BANNER_UNREACHABLE;
+  if (text.startsWith(BANNER_MARK)) return text;
+  return `${BANNER_MARK}${text}`;
+}
