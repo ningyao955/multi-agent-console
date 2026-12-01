@@ -5,8 +5,10 @@ import { createRequire } from "node:module";
 import { agents, auths, demoProject, demoProjectId, messages, sessions, tasks, users } from "../fixtures";
 import { applyProjectAction, type MachineState } from "../project-machine";
 import { setProviderTransport } from "../providers";
+import { STORAGE_KEY, snapshotForStorage } from "../persist";
+import { USER_KEYS_STORAGE } from "../user-keys";
 import { setHarnessClientOverride } from "./client";
-import { DESKTOP_REQUIRED } from "../ui-terms";
+import { DESKTOP_REQUIRED, IMPORT_LEGACY_BTN, IMPORT_LEGACY_DONE } from "../ui-terms";
 
 const require = createRequire(import.meta.url);
 const { AppRouterContext } = require("next/dist/shared/lib/app-router-context.shared-runtime");
@@ -340,6 +342,122 @@ test("ApprovalsView resolves harness-backed request and permission selectors upd
       "delegate",
     );
   } finally {
+    await React.act(async () => root.unmount());
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});
+
+test("ConnectionsView offers one-click legacy localStorage import when connected to local harness", async () => {
+  const dom = installDom("http://127.0.0.1:3000/settings/connections");
+  const legacySnap = snapshotForStorage({
+    users,
+    agents,
+    tasks,
+    auths,
+    sessions,
+    messages,
+    projects: [{ ...demoProject, name: "浏览器旧宗门" }],
+    alerts: [],
+    events: [],
+    traces: [],
+    watchdogMessages: [],
+    faults: [],
+    ciFailures: [],
+    emittedKeys: [],
+    usage: {},
+    usageUnknownCalls: {},
+    monitorResume: {},
+  });
+  dom.window.localStorage.setItem(STORAGE_KEY, JSON.stringify(legacySnap));
+  dom.window.localStorage.setItem(
+    USER_KEYS_STORAGE,
+    JSON.stringify({ openai: { secret: "sk-legacy-1234567890abcd", tail: "abcd" } }),
+  );
+
+  let importedPayloadKeys: string[] = [];
+  setProviderTransport(
+    async () =>
+      new Response(
+        JSON.stringify({
+          providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+            provider,
+            sharedAvailable: false,
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+  setHarnessClientOverride({
+    isLocalHost: () => true,
+    probe: async () => ({
+      ok: true,
+      service: "yishitang-harness",
+      version: "0.1.0",
+      workspaceRoot: "/tmp/ws",
+      dataDir: "/home/user/.yishitang",
+      activeTurns: 0,
+      pendingRequests: 0,
+    }),
+    loadState: async () => ({
+      exists: false,
+      state: null,
+      meta: null,
+      dataDir: "/home/user/.yishitang",
+    }),
+    fetchKeyTails: async () => ({}),
+    fetchPending: async () => [],
+    subscribeEvents: (_onEvent, onStatus) => {
+      onStatus?.("connected");
+      return () => {};
+    },
+    importLegacy: async (payload) => {
+      importedPayloadKeys = Object.keys(payload.keys ?? {});
+      return {
+        ok: true,
+        importedState: true,
+        importedProjects: 1,
+        importedTasks: tasks.length,
+        importedSessions: sessions.length,
+        importedKeyCount: importedPayloadKeys.length,
+        importedAt: "2026-12-01T00:00:00.000Z",
+      };
+    },
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider } = await import("../console-store");
+  const { ConnectionsView } = await import("../../components/settings/connections-view");
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <ConnectionsView />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    const importBtn = dom.window.document.querySelector("[data-testid='import-legacy-btn']");
+    assert.ok(importBtn instanceof dom.window.HTMLButtonElement);
+    assert.equal(importBtn.textContent, IMPORT_LEGACY_BTN);
+
+    await React.act(async () => {
+      importBtn.click();
+    });
+
+    assert.deepEqual(importedPayloadKeys, ["openai"]);
+    assert.match(
+      dom.window.document.querySelector("[data-testid='legacy-imported-note']")?.textContent ?? "",
+      new RegExp(IMPORT_LEGACY_DONE),
+    );
+  } finally {
+    dom.window.localStorage.clear();
     await React.act(async () => root.unmount());
     setHarnessClientOverride(null);
     setProviderTransport(null);

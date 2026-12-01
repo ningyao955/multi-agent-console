@@ -6,10 +6,14 @@ import {
   DEFAULT_HARNESS_PORT,
   type HarnessEvent,
   type HarnessHealth,
+  type HarnessStateResponse,
   type ResolveRequestBody,
   type StartTurnRequest,
 } from "@/lib/harness/protocol";
+import type { PersistedConsole } from "@/lib/persist";
 import { HarnessRuntime, type HarnessRuntimeOptions, type HarnessSecrets } from "./agent-loop";
+import { checkModelWithKey } from "./llm-client";
+import { importLegacyPayload, LocalKeyStore, LocalStateStore } from "./storage";
 
 export interface HarnessServerOptions extends Partial<HarnessRuntimeOptions> {
   port?: number;
@@ -18,12 +22,14 @@ export interface HarnessServerOptions extends Partial<HarnessRuntimeOptions> {
 export interface HarnessServerHandle {
   server: http.Server;
   runtime: HarnessRuntime;
+  stateStore: LocalStateStore;
+  keyStore: LocalKeyStore;
   port: number;
   url: string;
   close: () => Promise<void>;
 }
 
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const ALLOWED_LOCAL_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i;
 
 function isAllowedOrigin(origin: string | undefined): boolean {
@@ -35,7 +41,7 @@ function corsHeaders(origin: string | undefined): Record<string, string> {
   if (!origin || !ALLOWED_LOCAL_ORIGIN.test(origin)) return {};
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
       "Content-Type, Last-Event-ID, X-Console-Key, X-Console-Keys-Map, X-Console-GitHub-Token",
     Vary: "Origin",
@@ -120,6 +126,8 @@ export async function createHarnessServer(
     githubApiBase: options.githubApiBase,
     allowLocalWebFetch: options.allowLocalWebFetch,
   });
+  const stateStore = new LocalStateStore(dataDir);
+  const keyStore = new LocalKeyStore(dataDir);
 
   const server = http.createServer(async (req, res) => {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
@@ -205,6 +213,97 @@ export async function createHarnessServer(
         return;
       }
 
+      if (req.method === "GET" && pathname === "/storage/state") {
+        const [persisted, meta] = await Promise.all([
+          stateStore.readState(),
+          stateStore.readMeta(),
+        ]);
+        const payload: HarnessStateResponse = {
+          exists: persisted != null,
+          state: persisted,
+          meta,
+          dataDir,
+        };
+        sendJson(res, 200, payload, origin);
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/storage/state") {
+        const body = await readJsonBody<PersistedConsole>(req);
+        const knownSecrets = Object.values(await keyStore.getAllSecrets());
+        const saved = await stateStore.writeState(body, knownSecrets);
+        sendJson(res, 200, { ok: true, ...saved }, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/storage/keys") {
+        const keys = await keyStore.listTails();
+        sendJson(res, 200, { keys }, origin);
+        return;
+      }
+
+      const keyPutMatch = /^\/storage\/keys\/([^/]+)$/.exec(pathname);
+      if (req.method === "PUT" && keyPutMatch) {
+        const provider = decodeURIComponent(keyPutMatch[1]);
+        const headerSecret =
+          typeof req.headers["x-console-key"] === "string" ? req.headers["x-console-key"] : "";
+        let secret = headerSecret;
+        if (!secret) {
+          const body = await readJsonBody<{ secret?: string }>(req);
+          secret = typeof body.secret === "string" ? body.secret : "";
+        }
+        const saved = await keyStore.saveKey(provider, secret);
+        sendJson(res, 200, saved, origin);
+        return;
+      }
+
+      if (req.method === "DELETE" && keyPutMatch) {
+        const provider = decodeURIComponent(keyPutMatch[1]);
+        await keyStore.deleteKey(provider);
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      if (req.method === "DELETE" && pathname === "/storage/keys") {
+        await keyStore.clearAll();
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/storage/import-legacy") {
+        const body = await readJsonBody<{ snapshot?: unknown; keys?: Record<string, string> }>(req);
+        const headerSecrets = extractSecrets(req, "").keysByProvider;
+        const mergedKeys: Record<string, string> = {
+          ...(body.keys && typeof body.keys === "object" ? body.keys : {}),
+          ...headerSecrets,
+        };
+        const summary = await importLegacyPayload(stateStore, keyStore, {
+          snapshot: body.snapshot,
+          keys: mergedKeys,
+        });
+        sendJson(res, 200, summary, origin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/providers/check") {
+        const body = await readJsonBody<{ provider?: string; modelId?: string }>(req);
+        const provider = String(body.provider ?? "").trim();
+        const modelId = String(body.modelId ?? "").trim();
+        if (!provider || !modelId) {
+          sendJson(res, 400, { error: "缺少 provider 或 modelId。" }, origin);
+          return;
+        }
+        const headerKey =
+          typeof req.headers["x-console-key"] === "string" ? req.headers["x-console-key"].trim() : "";
+        const apiKey = headerKey || (await keyStore.getSecret(provider));
+        const checked = await checkModelWithKey(provider, modelId, apiKey, {
+          fetchImpl: options.fetchImpl,
+          env: options.env,
+        });
+        sendJson(res, 200, checked, origin);
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/requests/pending") {
         sendJson(res, 200, { requests: runtime.listPendingRequests() }, origin);
         return;
@@ -221,8 +320,13 @@ export async function createHarnessServer(
           sendJson(res, 400, { error: "缺少必要参数（projectId / sessionId / agent / userText）。" }, origin);
           return;
         }
-        const secrets = extractSecrets(req, body.agent.model.provider);
-        const started = await runtime.startTurn(body, secrets);
+        const headerSecrets = extractSecrets(req, body.agent.model.provider);
+        const storedSecrets = await keyStore.getAllSecrets();
+        const mergedSecrets: HarnessSecrets = {
+          keysByProvider: { ...storedSecrets, ...headerSecrets.keysByProvider },
+          githubToken: headerSecrets.githubToken,
+        };
+        const started = await runtime.startTurn(body, mergedSecrets);
         sendJson(res, 202, started, origin);
         return;
       }
@@ -307,6 +411,8 @@ export async function createHarnessServer(
   return {
     server,
     runtime,
+    stateStore,
+    keyStore,
     port: boundPort,
     url: boundUrl,
     close: () =>

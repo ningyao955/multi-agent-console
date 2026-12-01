@@ -212,6 +212,13 @@ export const SEND_MESSAGE = "发送";
 export const LEAD_INPUT_PLACEHOLDER = "对宗主交代差事或发话…";
 export const HARNESS_DESKTOP_HINT = "当前为网页版或未连接本机引擎（127.0.0.1），实机工具调用与工作区执行需桌面版。";
 
+export const LOCAL_STORAGE_TITLE = "本地存储";
+export const LOCAL_STORAGE_MODERN = "Storage";
+export const IMPORT_LEGACY_BTN = "一键导入旧数据";
+export const IMPORT_LEGACY_DONE = "旧数据已导入本机目录";
+export const CLEAR_LEGACY_AFTER_IMPORT = "导入后清理浏览器旧缓存";
+export const STORAGE_WEB_HINT = "当前为网页版，数据保存在本浏览器；迁至 ~/.yishitang 本地目录需桌面版。";
+
 export function displayProjectRole(role: string | null | undefined): string {
   if (role === "lead") return LEAD;
   if (role === "watchdog") return WATCHDOG;

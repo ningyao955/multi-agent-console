@@ -209,3 +209,28 @@ export function resolveEffectivePermissionMode(
 ): PermissionMode {
   return sessionMode ?? inheritedMode ?? agentMode ?? "ask";
 }
+
+export interface StorageMeta {
+  schemaVersion: 1;
+  importedLegacyAt?: string;
+  lastSavedAt?: string;
+}
+
+export interface HarnessStateResponse {
+  exists: boolean;
+  state: unknown | null;
+  meta: StorageMeta | null;
+  dataDir: string;
+}
+
+export type HarnessKeyTailMap = Record<string, { present: boolean; tail: string | null }>;
+
+export interface LegacyImportResult {
+  ok: true;
+  importedState: boolean;
+  importedProjects: number;
+  importedTasks: number;
+  importedSessions: number;
+  importedKeyCount: number;
+  importedAt: string;
+}

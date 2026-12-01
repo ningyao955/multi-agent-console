@@ -7,6 +7,7 @@ import { useConsole } from "@/lib/console-store";
 import { keyCardView } from "@/lib/key-status-copy";
 import { OFFICIAL_PROVIDERS } from "@/lib/providers/official";
 import { checkModel, firstListedModel, takeCheckUsage } from "@/lib/providers";
+import { clearHarnessKeys, deleteHarnessKey, saveHarnessKey } from "@/lib/harness/client";
 import {
   KEY_BROWSER_NOTE,
   KEY_CANCEL,
@@ -59,11 +60,14 @@ function namesFrom(message: string | undefined): string {
 }
 
 export function KeyPanel({ shared, reachable }: { shared: SharedRow[]; reachable: boolean }) {
+  const { state, localKeyTails, refreshKeyTails } = useConsole();
   const anyShared = shared.some((row) => row.sharedAvailable);
   const [banner, setBanner] = useState(false);
   const [confirm, setConfirm] = useState<{ mode: "all" | "one"; providers: string[] } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const count = useSyncExternalStore(subscribeUserKeys, userKeyCount, () => 0);
+  const browserCount = useSyncExternalStore(subscribeUserKeys, userKeyCount, () => 0);
+  const localCount = Object.values(localKeyTails).filter((entry) => entry.present).length;
+  const count = Math.max(browserCount, localCount);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -82,8 +86,18 @@ export function KeyPanel({ shared, reachable }: { shared: SharedRow[]; reachable
   }, [banner]);
 
   function finishClear(next: { mode: "all" | "one"; providers: string[] }) {
-    if (next.mode === "all") clearAllUserKeys();
-    else clearUserKey(next.providers[0] ?? "");
+    if (next.mode === "all") {
+      clearAllUserKeys();
+      if (state.harnessStatus === "connected") {
+        void clearHarnessKeys().then(() => refreshKeyTails());
+      }
+    } else {
+      const target = next.providers[0] ?? "";
+      clearUserKey(target);
+      if (state.harnessStatus === "connected" && target) {
+        void deleteHarnessKey(target).then(() => refreshKeyTails());
+      }
+    }
     setConfirm(null);
     setBanner(true);
   }
@@ -95,7 +109,9 @@ export function KeyPanel({ shared, reachable }: { shared: SharedRow[]; reachable
           密钥 <span className="t-xs muted">API Key</span>
         </h2>
         <button type="button" className="text-button key-clear" data-testid="key-clear-all" disabled={count === 0} onClick={() => {
-          const names = OFFICIAL_PROVIDERS.filter((provider) => readUserKeyTail(provider).present);
+          const names = OFFICIAL_PROVIDERS.filter(
+            (provider) => readUserKeyTail(provider).present || localKeyTails[provider]?.present,
+          );
           setConfirm({ mode: "all", providers: [...names] });
         }}>
           {KEY_CLEAR_ALL}
@@ -169,7 +185,7 @@ function KeyCard({
   reachable: boolean;
   onClear: () => void;
 }) {
-  const { state, dispatch } = useConsole();
+  const { state, dispatch, localKeyTails, refreshKeyTails } = useConsole();
   const token = useSyncExternalStore(subscribeUserKeys, () => userKeyToken(provider), () => "loading");
   const [draft, setDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
@@ -192,8 +208,9 @@ function KeyCard({
     }
   }
 
-  const stored = token !== "loading" && token !== "absent";
-  const tail = token.startsWith("tail:") ? token.slice(5) : null;
+  const localEntry = localKeyTails[provider];
+  const stored = token !== "loading" && (token !== "absent" || localEntry?.present === true);
+  const tail = token.startsWith("tail:") ? token.slice(5) : (localEntry?.tail ?? null);
   const source = stored || !sharedAvailable ? "user" : "shared";
   const staleUserCheck = !stored && !check.checking && check.keySource === "user" && Boolean(check.code);
   const shown = staleUserCheck
@@ -363,7 +380,11 @@ function KeyCard({
             />
           </div>
           <Button type="button" variant="outline" data-testid={`key-save-${provider}`} disabled={draft.trim().length === 0} onClick={() => {
-            saveUserKey(provider, draft);
+            const secret = draft;
+            saveUserKey(provider, secret);
+            if (state.harnessStatus === "connected") {
+              void saveHarnessKey(provider, secret).then(() => refreshKeyTails());
+            }
             setDraft("");
             setReplacing(false);
             setCheck({ checking: false });
