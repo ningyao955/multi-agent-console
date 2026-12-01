@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -143,5 +144,38 @@ test("bundled harness-cli.cjs runs supervise on plain Node and exposes active wa
       setTimeout(resolve, 1_500);
     });
     await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("afterPack hook preserves next-standalone server and node_modules in Electron resources", async () => {
+  const req = createRequire(import.meta.url);
+  const afterPack = req("../scripts/after-pack.cjs") as (ctx: {
+    electronPlatformName: string;
+    appOutDir: string;
+    packager: { projectDir: string; appInfo: { productFilename: string } };
+  }) => Promise<void>;
+
+  const tmpProj = await mkdtemp(path.join(os.tmpdir(), "yishitang-proj-"));
+  const tmpOut = await mkdtemp(path.join(os.tmpdir(), "yishitang-out-"));
+  try {
+    const standalone = path.join(tmpProj, "dist-electron", "next-standalone");
+    await mkdir(path.join(standalone, "node_modules", "next"), { recursive: true });
+    await writeFile(path.join(standalone, "server.js"), "// server\n", "utf8");
+    await writeFile(path.join(standalone, "node_modules", "next", "package.json"), "{\"name\":\"next\"}\n", "utf8");
+
+    await afterPack({
+      electronPlatformName: "win32",
+      appOutDir: tmpOut,
+      packager: { projectDir: tmpProj, appInfo: { productFilename: "Yishitang" } },
+    });
+
+    assert.equal(existsSync(path.join(tmpOut, "resources", "next-standalone", "server.js")), true);
+    assert.equal(
+      existsSync(path.join(tmpOut, "resources", "next-standalone", "node_modules", "next", "package.json")),
+      true,
+    );
+  } finally {
+    await rm(tmpProj, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await rm(tmpOut, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
