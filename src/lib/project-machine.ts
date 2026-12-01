@@ -1,10 +1,12 @@
 import type {
   Agent,
+  AuthorizationEnvelope,
   AuthRequest,
   PermissionMode,
   Role,
   Session,
   SessionMessage,
+  StructuredQuestion,
   Task,
   User,
 } from "./domain/types";
@@ -186,7 +188,26 @@ export type ProjectAction =
   | { type: "set-harness-status"; status: HarnessStatus }
   | { type: "harness-event"; event: HarnessEvent }
   | { type: "sync-harness-pending"; requests: PendingApprovalItem[] }
-  | { type: "update-turn-summary"; turn: HarnessTurnSummary };
+  | { type: "update-turn-summary"; turn: HarnessTurnSummary }
+  | {
+      type: "accept-intake-task";
+      projectId: string;
+      taskId: string;
+      sessionId: string;
+      title: string;
+      body: string;
+      author: string;
+      sourceThreadKey: string;
+      authorizationEnvelope: AuthorizationEnvelope;
+      at: string;
+    }
+  | {
+      type: "append-followup-message";
+      sessionId: string;
+      author: string;
+      body: string;
+      at: string;
+    };
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -484,6 +505,74 @@ export function applyProjectAction<T extends MachineState>(state: T, action: Pro
           [action.turn.turnId]: action.turn,
         },
       };
+    case "accept-intake-task": {
+      const project = state.projects.find((p) => p.id === action.projectId);
+      const lead = state.agents.find((a) => a.id === project?.leadAgentId);
+      const task: Task = {
+        id: action.taskId,
+        goal: action.title,
+        role: "协调",
+        ownerId: project?.ownerUserId ?? state.users[0]?.id ?? "user-duty",
+        artifact: "方案",
+        agentId: lead?.id ?? "",
+        status: "active",
+        updatedAt: action.at,
+        lastReportAt: action.at,
+        parallel: false,
+        projectId: action.projectId,
+        authorizationEnvelope: action.authorizationEnvelope,
+        sourceThreadKey: action.sourceThreadKey,
+      };
+      const session: Session = {
+        id: action.sessionId,
+        title: action.title,
+        taskId: action.taskId,
+        projectId: action.projectId,
+        channel: "work",
+        updatedAt: action.at,
+        unread: true,
+        preview: action.body.slice(0, 80) || action.title,
+      };
+      const message: SessionMessage = {
+        id: uid("msg"),
+        sessionId: action.sessionId,
+        kind: "directive",
+        role: "负责人",
+        authorName: action.author,
+        at: action.at,
+        body: `${action.title}\n\n${action.body}`,
+        fresh: true,
+      };
+      return {
+        ...state,
+        tasks: state.tasks.some((t) => t.id === task.id) ? state.tasks : [task, ...state.tasks],
+        sessions: state.sessions.some((s) => s.id === session.id)
+          ? state.sessions
+          : [session, ...state.sessions],
+        messages: [...state.messages, message],
+      };
+    }
+    case "append-followup-message": {
+      const msg: SessionMessage = {
+        id: uid("msg"),
+        sessionId: action.sessionId,
+        kind: "directive",
+        role: "负责人",
+        authorName: action.author,
+        at: action.at,
+        body: action.body,
+        fresh: true,
+      };
+      return {
+        ...state,
+        messages: [...state.messages, msg],
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId
+            ? { ...s, updatedAt: action.at, unread: true, preview: action.body.slice(0, 80) }
+            : s,
+        ),
+      };
+    }
     default:
       return state;
   }
@@ -519,7 +608,9 @@ export function isProjectAction(action: { type: string }): action is ProjectActi
     action.type === "set-harness-status" ||
     action.type === "harness-event" ||
     action.type === "sync-harness-pending" ||
-    action.type === "update-turn-summary"
+    action.type === "update-turn-summary" ||
+    action.type === "accept-intake-task" ||
+    action.type === "append-followup-message"
   );
 }
 
@@ -1726,6 +1817,7 @@ function upsertAuthFromPending<T extends MachineState>(
     scope: string;
     impact: string;
     argsPreview: Record<string, unknown>;
+    structuredQuestion?: StructuredQuestion;
     at: string;
   },
 ): T {
@@ -1749,6 +1841,7 @@ function upsertAuthFromPending<T extends MachineState>(
     sessionId: item.sessionId,
     turnId: item.turnId,
     argsPreview: item.argsPreview,
+    ...(item.structuredQuestion ? { structuredQuestion: item.structuredQuestion } : {}),
   };
   const auths = existing
     ? state.auths.map((a) => (a.harnessRequestId === item.requestId ? nextCard : a))
@@ -1933,7 +2026,13 @@ function applyHarnessEvent<T extends MachineState>(state: T, event: HarnessEvent
     );
     const auths = next.auths.map((item) =>
       item.harnessRequestId === event.requestId
-        ? { ...item, state: event.decision, scope: event.scope ?? item.scope }
+        ? {
+            ...item,
+            state: event.decision,
+            scope: event.scope ?? item.scope,
+            ...(event.selectedOptionId ? { selectedOptionId: event.selectedOptionId } : {}),
+            ...(event.answerText ? { answerText: event.answerText } : {}),
+          }
         : item,
     );
     const matched = next.auths.find((item) => item.harnessRequestId === event.requestId);

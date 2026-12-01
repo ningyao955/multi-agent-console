@@ -219,6 +219,24 @@ export const IMPORT_LEGACY_DONE = "旧数据已导入本机目录";
 export const CLEAR_LEGACY_AFTER_IMPORT = "导入后清理浏览器旧缓存";
 export const STORAGE_WEB_HINT = "当前为网页版，数据保存在本浏览器；迁至 ~/.yishitang 本地目录需桌面版。";
 
+export const INTAKE_TITLE = "接单观察";
+export const INTAKE_MODERN = "Intake";
+export const INTAKE_MODE_LABEL = {
+  observe: "观察模式（默认）",
+  auto: "自动接单",
+} as const;
+export const INTAKE_DECISION_LABEL = {
+  accept: "接单",
+  ignore: "忽略",
+  would_accept: "本来会接",
+  followup_direct: "话题直通",
+} as const;
+export const AUTH_ENVELOPE_TITLE = "差事授权范围";
+export const EXTERNAL_WATCHDOG_TITLE = "外部监护";
+export const EXTERNAL_WATCHDOG_MODERN = "External Watchdog";
+export const EXTERNAL_WATCHDOG_NOTE = "独立于宗门内「护法」规则巡查；负责监护引擎进程存活与卡死重启。";
+export const STRUCTURED_QUESTION_HINT = "需要你拍板选择：";
+
 export function displayProjectRole(role: string | null | undefined): string {
   if (role === "lead") return LEAD;
   if (role === "watchdog") return WATCHDOG;

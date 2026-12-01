@@ -110,6 +110,31 @@ const BASE_TOOL_SCHEMAS: ToolSchema[] = [
       required: ["endpoint"],
     },
   },
+  {
+    name: "ask_user_question",
+    description: "需要用户拍板时提出一个结构化问题（附带 2-4 个明确选项）。",
+    parameters: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "需要用户确认的问题" },
+        options: {
+          type: "array",
+          description: "选项列表，每项含 id、label 与可选 description",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              description: { type: "string" },
+            },
+            required: ["id", "label"],
+          },
+        },
+        allowCustom: { type: "boolean", description: "是否允许补充自定义文本" },
+      },
+      required: ["question", "options"],
+    },
+  },
 ];
 
 const DELEGATE_SCHEMA: ToolSchema = {
@@ -184,7 +209,7 @@ function truncateOutput(text: string, maxBytes: number): string {
 }
 
 export async function executeBuiltinTool(
-  toolName: Exclude<ToolName, "delegate_task">,
+  toolName: Exclude<ToolName, "delegate_task" | "ask_user_question">,
   args: Record<string, unknown>,
   ctx: ToolExecContext,
 ): Promise<ToolExecResult> {

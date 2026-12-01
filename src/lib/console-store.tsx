@@ -47,6 +47,7 @@ import {
   resolveHarnessRequest,
   saveHarnessState,
   startHarnessTurn,
+  submitIntakeEvent,
   subscribeHarnessEvents,
 } from "./harness/client";
 import {
@@ -54,6 +55,8 @@ import {
   type HarnessAgentSpec,
   type HarnessKeyTailMap,
   type HarnessWorkerSpec,
+  type IntakeEventInput,
+  type IntakeProcessResult,
   type LegacyImportResult,
   type StorageMeta,
 } from "./harness/protocol";
@@ -404,7 +407,13 @@ interface ConsoleContextValue {
   pauseTurn: (turnId: string) => Promise<void>;
   resumeTurn: (turnId: string) => Promise<void>;
   cancelTurn: (turnId: string) => Promise<void>;
-  resolveAuth: (id: string, decision: Exclude<AuthState, "pending">, scope?: string) => Promise<void>;
+  resolveAuth: (
+    id: string,
+    decision: Exclude<AuthState, "pending">,
+    scope?: string,
+    answer?: { selectedOptionId?: string; answerText?: string },
+  ) => Promise<void>;
+  ingestIntakeEvent: (event: IntakeEventInput) => Promise<IntakeProcessResult | null>;
   refreshHarness: () => Promise<void>;
 }
 
@@ -740,12 +749,54 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const resolveAuth = useCallback(
-    async (id: string, decision: Exclude<AuthState, "pending">, scope?: string) => {
+    async (
+      id: string,
+      decision: Exclude<AuthState, "pending">,
+      scope?: string,
+      answer?: { selectedOptionId?: string; answerText?: string },
+    ) => {
       const auth = stateRef.current.auths.find((item) => item.id === id);
       if (auth?.harnessRequestId) {
-        await resolveHarnessRequest(auth.harnessRequestId, { decision, scope });
+        await resolveHarnessRequest(auth.harnessRequestId, {
+          decision,
+          scope,
+          ...(answer?.selectedOptionId ? { selectedOptionId: answer.selectedOptionId } : {}),
+          ...(answer?.answerText ? { answerText: answer.answerText } : {}),
+        });
       }
       dispatch({ type: "resolve-auth", id, decision, scope });
+    },
+    [],
+  );
+
+  const ingestIntakeEvent = useCallback(
+    async (event: IntakeEventInput): Promise<IntakeProcessResult | null> => {
+      const result = await submitIntakeEvent(event);
+      if (!result) return null;
+      const now = new Date().toISOString();
+      if (result.decision === "accept" && result.route && result.authorizationEnvelope) {
+        dispatch({
+          type: "accept-intake-task",
+          projectId: result.route.projectId,
+          taskId: result.route.taskId,
+          sessionId: result.route.sessionId,
+          title: event.title,
+          body: event.body,
+          author: event.author,
+          sourceThreadKey: event.threadKey,
+          authorizationEnvelope: result.authorizationEnvelope,
+          at: now,
+        });
+      } else if (result.decision === "followup_direct" && result.route) {
+        dispatch({
+          type: "append-followup-message",
+          sessionId: result.route.sessionId,
+          author: event.author,
+          body: `${event.title}\n\n${event.body}`,
+          at: now,
+        });
+      }
+      return result;
     },
     [],
   );
@@ -800,6 +851,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       resumeTurn,
       cancelTurn,
       resolveAuth,
+      ingestIntakeEvent,
       refreshHarness,
     }),
     [
@@ -817,6 +869,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       resumeTurn,
       cancelTurn,
       resolveAuth,
+      ingestIntakeEvent,
       refreshHarness,
     ],
   );

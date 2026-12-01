@@ -1,4 +1,12 @@
-import type { Agent, AuthRequest, AuthState, PermissionMode, Risk } from "@/lib/domain/types";
+import type {
+  Agent,
+  AuthRequest,
+  AuthState,
+  AuthorizationEnvelope,
+  PermissionMode,
+  Risk,
+  StructuredQuestion,
+} from "@/lib/domain/types";
 import type { InvokeError, TokenUsage } from "@/lib/providers/types";
 
 /**
@@ -17,7 +25,8 @@ export type ToolName =
   | "run_command"
   | "web_fetch"
   | "github_api"
-  | "delegate_task";
+  | "delegate_task"
+  | "ask_user_question";
 
 export type HarnessStatus = "checking" | "connected" | "offline" | "web_only";
 
@@ -65,6 +74,7 @@ export interface RequestOpenedEvent extends HarnessEventBase {
   scope: string;
   impact: string;
   argsPreview: Record<string, unknown>;
+  structuredQuestion?: StructuredQuestion;
 }
 
 export interface RequestResolvedEvent extends HarnessEventBase {
@@ -72,6 +82,8 @@ export interface RequestResolvedEvent extends HarnessEventBase {
   requestId: string;
   decision: Exclude<AuthState, "pending">;
   scope?: string;
+  selectedOptionId?: string;
+  answerText?: string;
   resolvedBy: "user" | "policy";
 }
 
@@ -159,6 +171,8 @@ export interface StartTurnResponse {
 export interface ResolveRequestBody {
   decision: Exclude<AuthState, "pending">;
   scope?: string;
+  selectedOptionId?: string;
+  answerText?: string;
 }
 
 export interface PendingApprovalItem {
@@ -177,6 +191,7 @@ export interface PendingApprovalItem {
   scope: string;
   impact: string;
   argsPreview: Record<string, unknown>;
+  structuredQuestion?: StructuredQuestion;
   createdAt: string;
 }
 
@@ -200,6 +215,82 @@ export interface HarnessHealth {
   dataDir: string;
   activeTurns: number;
   pendingRequests: number;
+  externalWatchdog?: ExternalWatchdogStatus;
+}
+
+export type IntakeMode = "observe" | "auto";
+export type IntakeSource = "github_issue" | "github_comment" | "github_pr" | "user_paste";
+export type IntakeDecision = "accept" | "ignore" | "would_accept" | "followup_direct";
+
+export interface IntakePolicy {
+  mode: IntakeMode;
+  policyVersion: string;
+  allowedAuthors: string[];
+  allowedRepos: string[];
+  ignoreAuthors: string[];
+  ignoreLabels: string[];
+  triggerKeywords: string[];
+  defaultMaxStep: string;
+}
+
+export interface IntakeEventInput {
+  projectId: string;
+  source: IntakeSource;
+  threadKey: string;
+  repo?: string;
+  author: string;
+  title: string;
+  body: string;
+  labels?: string[];
+}
+
+export interface ThreadRouteEntry {
+  threadKey: string;
+  projectId: string;
+  taskId: string;
+  sessionId: string;
+  policyVersion: string;
+  createdAt: string;
+}
+
+export interface IntakeLogEntry {
+  id: string;
+  at: string;
+  event: IntakeEventInput;
+  decision: IntakeDecision;
+  reason: string;
+  policyVersion: string;
+  taskId?: string;
+  sessionId?: string;
+  authorizationEnvelope?: AuthorizationEnvelope;
+}
+
+export interface IntakeProcessResult {
+  decision: IntakeDecision;
+  reason: string;
+  policyVersion: string;
+  route?: ThreadRouteEntry;
+  authorizationEnvelope?: AuthorizationEnvelope;
+  entry: IntakeLogEntry;
+}
+
+export interface ExternalWatchdogIncident {
+  id: string;
+  at: string;
+  kind: "process_exit" | "health_failed" | "turn_stalled" | "restarted";
+  detail: string;
+  turnId?: string;
+  restartCount?: number;
+}
+
+export interface ExternalWatchdogStatus {
+  active: boolean;
+  supervisorPid?: number;
+  harnessPid?: number;
+  state: "healthy" | "restarting" | "degraded" | "standalone";
+  restartCount: number;
+  lastCheckAt?: string;
+  lastIncident?: ExternalWatchdogIncident | null;
 }
 
 export function resolveEffectivePermissionMode(

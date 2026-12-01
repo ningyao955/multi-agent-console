@@ -11,7 +11,7 @@ import { TASK_FIELDS, assertTaskReady } from "@/lib/domain/task";
 import type { TaskFieldKey } from "@/lib/domain/task";
 import { useKeySource } from "@/components/settings/key-failure-note";
 import { agentKeyLine } from "@/lib/key-status-copy";
-import { MARK_DRIFT, TASK_LABEL, TASK_LABEL_MODERN, TASK_SHEET, NEW_TASK_SHEET, displayAgentName, displayProjectRole } from "@/lib/ui-terms";
+import { AUTH_ENVELOPE_TITLE, MARK_DRIFT, TASK_LABEL, TASK_LABEL_MODERN, TASK_SHEET, NEW_TASK_SHEET, displayAgentName, displayProjectRole } from "@/lib/ui-terms";
 
 export function TaskDrawer() {
   const { state, dispatch } = useConsole();
@@ -158,6 +158,17 @@ export function TaskDrawer() {
             <p className="t-sm">
               任务汇报：{task.reportBody}
             </p>
+          ) : null}
+          {task.authorizationEnvelope ? (
+            <div className="auth-envelope-box" data-testid="task-auth-envelope">
+              <strong className="t-sm">{AUTH_ENVELOPE_TITLE}</strong>
+              <p className="t-xs muted">依据规则：{task.authorizationEnvelope.policyVersion}</p>
+              <p className="t-sm">为什么能做：{task.authorizationEnvelope.reason}</p>
+              <p className="t-sm">做到哪一步：{task.authorizationEnvelope.maxStep}</p>
+              {task.workspaceDir ? (
+                <p className="t-xs mono">独立工作区：{task.workspaceDir}</p>
+              ) : null}
+            </div>
           ) : null}
           {blockReason ? (
             <p className="field-error" role="alert">

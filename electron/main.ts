@@ -58,7 +58,7 @@ async function bootDesktop() {
 
   spawnNodeChild(
     paths.harnessCliPath,
-    ["serve", "--port", String(harnessPort), "--workspace", defaultWorkspace, "--data-dir", dataDir],
+    ["supervise", "--port", String(harnessPort), "--workspace", defaultWorkspace, "--data-dir", dataDir],
     dataDir,
   );
 

@@ -2,12 +2,18 @@ import { readUserKeySecret } from "@/lib/user-keys";
 import { OFFICIAL_PROVIDERS } from "@/lib/providers/official";
 import {
   DEFAULT_HARNESS_URL,
+  type ExternalWatchdogIncident,
+  type ExternalWatchdogStatus,
   type HarnessEvent,
   type HarnessHealth,
   type HarnessKeyTailMap,
   type HarnessStateResponse,
   type HarnessStatus,
   type HarnessTurnSummary,
+  type IntakeEventInput,
+  type IntakeLogEntry,
+  type IntakePolicy,
+  type IntakeProcessResult,
   type LegacyImportResult,
   type PendingApprovalItem,
   type ResolveRequestBody,
@@ -49,6 +55,14 @@ export interface HarnessClientTransport {
     snapshot?: PersistedConsole | null;
     keys?: Record<string, string>;
   }) => Promise<LegacyImportResult | null>;
+  fetchIntakePolicy?: () => Promise<IntakePolicy | null>;
+  updateIntakePolicy?: (patch: Partial<IntakePolicy>) => Promise<IntakePolicy | null>;
+  fetchIntakeLog?: () => Promise<IntakeLogEntry[]>;
+  submitIntakeEvent?: (event: IntakeEventInput) => Promise<IntakeProcessResult | null>;
+  fetchExternalWatchdogStatus?: () => Promise<{
+    status: ExternalWatchdogStatus;
+    incidents: ExternalWatchdogIncident[];
+  } | null>;
 }
 
 let clientOverride: HarnessClientTransport | null = null;
@@ -369,6 +383,89 @@ export async function importLegacyToHarness(payload: {
     });
     if (!response.ok) return null;
     return (await response.json()) as LegacyImportResult;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchIntakePolicy(): Promise<IntakePolicy | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchIntakePolicy) return clientOverride.fetchIntakePolicy();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/policy`, { method: "GET" });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { policy?: IntakePolicy };
+    return body.policy ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateIntakePolicy(
+  patch: Partial<IntakePolicy>,
+): Promise<IntakePolicy | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.updateIntakePolicy) return clientOverride.updateIntakePolicy(patch);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/policy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { policy?: IntakePolicy };
+    return body.policy ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchIntakeLog(): Promise<IntakeLogEntry[]> {
+  if (!isLocalHost()) return [];
+  if (clientOverride?.fetchIntakeLog) return clientOverride.fetchIntakeLog();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/log`, { method: "GET" });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { entries?: IntakeLogEntry[] };
+    return Array.isArray(body.entries) ? body.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function submitIntakeEvent(
+  event: IntakeEventInput,
+): Promise<IntakeProcessResult | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.submitIntakeEvent) return clientOverride.submitIntakeEvent(event);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(event),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as IntakeProcessResult;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchExternalWatchdogStatus(): Promise<{
+  status: ExternalWatchdogStatus;
+  incidents: ExternalWatchdogIncident[];
+} | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchExternalWatchdogStatus) {
+    return clientOverride.fetchExternalWatchdogStatus();
+  }
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/watchdog/status`, { method: "GET" });
+    if (!response.ok) return null;
+    return (await response.json()) as {
+      status: ExternalWatchdogStatus;
+      incidents: ExternalWatchdogIncident[];
+    };
   } catch {
     return null;
   }

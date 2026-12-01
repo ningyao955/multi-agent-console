@@ -62,6 +62,26 @@ export type TaskStatus =
   | "pending_review"
   | "done";
 
+export interface AuthorizationEnvelope {
+  reason: string;
+  maxStep: string;
+  policyVersion: string;
+  grantedAt: string;
+  sourceThreadKey?: string;
+}
+
+export interface StructuredQuestionOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface StructuredQuestion {
+  question: string;
+  options: StructuredQuestionOption[];
+  allowCustom?: boolean;
+}
+
 export interface Task {
   id: Id;
   goal: string;
@@ -92,6 +112,12 @@ export interface Task {
   permissionMode?: PermissionMode;
   /** Active or last harness turn ID associated with this task. */
   turnId?: Id;
+  /** Why this task was accepted, how far it may go, and under which policy version. */
+  authorizationEnvelope?: AuthorizationEnvelope;
+  /** Isolated workspace directory assigned to this task. */
+  workspaceDir?: string;
+  /** Source conversation/issue/PR key for direct follow-up routing. */
+  sourceThreadKey?: string;
 }
 
 export type Risk = "low" | "medium" | "high";
@@ -119,6 +145,10 @@ export interface AuthRequest {
   sessionId?: Id;
   turnId?: Id;
   argsPreview?: Record<string, unknown>;
+  /** Optional structured question presented to the user for decision. */
+  structuredQuestion?: StructuredQuestion;
+  selectedOptionId?: string;
+  answerText?: string;
 }
 
 export interface Session {

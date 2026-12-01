@@ -1,6 +1,7 @@
 export type {
   Agent,
   ArtifactKind,
+  AuthorizationEnvelope,
   AuthRequest,
   AuthState,
   Id,
@@ -9,6 +10,8 @@ export type {
   Role,
   Session,
   SessionMessage,
+  StructuredQuestion,
+  StructuredQuestionOption,
   Task,
   TaskStatus,
   User,
