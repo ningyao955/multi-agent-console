@@ -88,7 +88,7 @@ async function bootDesktop() {
       HOSTNAME: "127.0.0.1",
       PORT: String(uiPort),
     });
-    targetUrl = `http://127.0.0.1:${uiPort}/sessions`;
+    targetUrl = `http://127.0.0.1:${uiPort}/projects`;
     const uiOk = await waitForHttpReady(targetUrl, 20_000);
     if (!uiOk) {
       dialog.showErrorBox("议事堂启动失败", "本地界面服务未能按时启动。");

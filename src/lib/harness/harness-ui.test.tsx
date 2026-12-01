@@ -815,6 +815,20 @@ test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker rol
       drawerBtn.click();
     });
     assert.ok(dom.window.document.querySelector("[data-testid='workspace-drawer']"));
+
+    const { ProjectList } = await import("../../components/projects/project-list");
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <ProjectList />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+    const projectCardLink = dom.window.document.querySelector("a.project-link");
+    assert.ok(projectCardLink instanceof dom.window.HTMLAnchorElement);
+    assert.equal(projectCardLink.getAttribute("href"), `/projects/${demoProjectId}/sessions`);
   } finally {
     await React.act(async () => root.unmount());
     setHarnessClientOverride(null);

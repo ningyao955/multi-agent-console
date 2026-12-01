@@ -126,7 +126,7 @@ function ProjectItems({
         </p>
       ) : (
         projects.map((project) => (
-          <Link key={project.id} href={`/projects/${project.id}`} className={itemClass} data-nav-item={project.id}>
+          <Link key={project.id} href={`/projects/${project.id}/sessions`} className={itemClass} data-nav-item={project.id}>
             <strong className="truncate-1">{project.name}</strong>
             <span className="clamp-2">{project.goal}</span>
           </Link>
