@@ -244,6 +244,14 @@ export const EXTERNAL_WATCHDOG_MODERN = "External Watchdog";
 export const EXTERNAL_WATCHDOG_NOTE = "独立于宗门内「护法」规则巡查；负责监护引擎进程存活与卡死重启。";
 export const STRUCTURED_QUESTION_HINT = "需要你拍板选择：";
 
+export const ROLES_SIDEBAR_TITLE = "职位";
+export const ROLE_GROUP_CORE = "中枢";
+export const ROLE_GROUP_WORKERS = "子弟";
+export const WORKSPACE_DRAWER_LABEL = "工作区与行迹";
+export const WORKER_DIRECT_HINT = "子弟不直接越级接单，由宗主统筹分派并复核。";
+export const DELEGATE_VIA_LEAD = "转由宗主派差";
+export const INLINE_APPROVALS_TITLE = "当前待批阅";
+
 export function displayProjectRole(role: string | null | undefined): string {
   if (role === "lead") return LEAD;
   if (role === "watchdog") return WATCHDOG;
