@@ -95,6 +95,10 @@ export function createNodeHarnessSpawner(input: {
       ],
       {
         cwd: input.workspaceRoot,
+        env: {
+          ...process.env,
+          ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+        },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

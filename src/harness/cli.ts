@@ -1,5 +1,4 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { DEFAULT_HARNESS_PORT } from "@/lib/harness/protocol";
 import { createNodeHarnessSpawner, HarnessSupervisor } from "./external-watchdog";
 import { createHarnessServer, defaultDataDir } from "./server";
@@ -55,7 +54,11 @@ async function main() {
   }
 
   if (subcommand === "supervise") {
-    const selfPath = fileURLToPath(import.meta.url);
+    const selfPath = path.resolve(
+      typeof __filename === "string" && __filename.length > 0
+        ? __filename
+        : (process.argv[1] ?? ""),
+    );
     const harnessUrl = `http://127.0.0.1:${port}`;
     const supervisor = new HarnessSupervisor({
       dataDir,

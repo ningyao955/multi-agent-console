@@ -32,9 +32,20 @@ function stopAllChildren() {
   for (const child of children) {
     if (!child.killed && child.exitCode === null) {
       try {
-        child.kill();
+        if (process.platform === "win32" && typeof child.pid === "number") {
+          spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+        } else {
+          child.kill();
+        }
       } catch {
-        // Ignore already-exited child
+        try {
+          child.kill();
+        } catch {
+          // Ignore already-exited child
+        }
       }
     }
   }
