@@ -19,6 +19,7 @@ import {
   type ResolveRequestBody,
   type StartTurnRequest,
   type StartTurnResponse,
+  type ThreadRouteEntry,
 } from "./protocol";
 import type { PersistedConsole } from "@/lib/persist";
 
@@ -58,6 +59,7 @@ export interface HarnessClientTransport {
   fetchIntakePolicy?: () => Promise<IntakePolicy | null>;
   updateIntakePolicy?: (patch: Partial<IntakePolicy>) => Promise<IntakePolicy | null>;
   fetchIntakeLog?: () => Promise<IntakeLogEntry[]>;
+  fetchIntakeRoutes?: () => Promise<ThreadRouteEntry[]>;
   submitIntakeEvent?: (event: IntakeEventInput) => Promise<IntakeProcessResult | null>;
   fetchExternalWatchdogStatus?: () => Promise<{
     status: ExternalWatchdogStatus;
@@ -428,6 +430,19 @@ export async function fetchIntakeLog(): Promise<IntakeLogEntry[]> {
     if (!response.ok) return [];
     const body = (await response.json()) as { entries?: IntakeLogEntry[] };
     return Array.isArray(body.entries) ? body.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchIntakeRoutes(): Promise<ThreadRouteEntry[]> {
+  if (!isLocalHost()) return [];
+  if (clientOverride?.fetchIntakeRoutes) return clientOverride.fetchIntakeRoutes();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/routes`, { method: "GET" });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { routes?: ThreadRouteEntry[] };
+    return Array.isArray(body.routes) ? body.routes : [];
   } catch {
     return [];
   }

@@ -26,6 +26,13 @@
   z-index: 20;
 }
 
+.console:not(:has(.hero)) .header {
+  background: color-mix(in srgb, var(--g-app) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--hair);
+}
+
 .header button {
   background: none;
   border: 0;

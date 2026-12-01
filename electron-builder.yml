@@ -13,6 +13,7 @@ win:
   target:
     - dir
   executableName: Yishitang
+  artifactName: Yishitang-${version}-${os}-${arch}.${ext}
   signAndEditExecutable: false
 mac:
   target:

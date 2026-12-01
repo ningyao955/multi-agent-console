@@ -226,6 +226,10 @@ test("web_only mode shows 需桌面版 in SessionsView and ConnectionsView witho
       dom.window.document.querySelector("[data-testid='harness-desktop-note']")?.textContent ?? "",
       new RegExp(DESKTOP_REQUIRED),
     );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='key-storage-note']")?.textContent ?? "",
+      /密钥只存在本浏览器/,
+    );
     const sendBtn = dom.window.document.querySelector("[data-testid='lead-chat-send']");
     assert.ok(sendBtn instanceof dom.window.HTMLButtonElement);
     assert.equal(sendBtn.disabled, true);
@@ -550,6 +554,16 @@ test("Stage 4 UI renders structured question options, TaskDrawer authorization e
       defaultMaxStep: "仅限独立工作区",
     }),
     fetchIntakeLog: async () => [],
+    fetchIntakeRoutes: async () => [
+      {
+        threadKey: "github:repo#1",
+        projectId: demoProjectId,
+        taskId: "task-env-1",
+        sessionId: "sess-env-1",
+        policyVersion: "policy-v2",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
     fetchExternalWatchdogStatus: async () => ({
       status: {
         active: true,
@@ -637,6 +651,17 @@ test("Stage 4 UI renders structured question options, TaskDrawer authorization e
     assert.match(envelopeBox.textContent ?? "", /命中关键词/);
 
     assert.ok(dom.window.document.querySelector("[data-testid='intake-mode-select']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='intake-source-select']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='intake-body-input']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='watchdog-refresh-btn']"));
+    assert.match(
+      dom.window.document.querySelector("[data-testid='key-storage-note']")?.textContent ?? "",
+      /~\/\.yishitang\/keys\.json/,
+    );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='intake-routes-list']")?.textContent ?? "",
+      /github:repo#1/,
+    );
     assert.match(
       dom.window.document.querySelector("[data-testid='external-watchdog-card']")?.textContent ?? "",
       /运行中（healthy）/,

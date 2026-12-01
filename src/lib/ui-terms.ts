@@ -116,6 +116,7 @@ export const KEY_REPLACE = "替换";
 export const KEY_CLEAR = "清除";
 export const KEY_CANCEL = "作罢";
 export const KEY_BROWSER_NOTE = "密钥只存在本浏览器，不上传保存。换浏览器或清除浏览器数据后需要重填。";
+export const KEY_LOCAL_NOTE = "密钥仅保存在本机 ~/.yishitang/keys.json（不上传、不打印、不写日志），重启桌面版无需重填。";
 export const KEY_PLACEHOLDER = "粘贴密钥";
 export const KEY_CLEAR_ALL = "全部清除";
 export const KEY_CLEARED = "已清除。";
@@ -230,6 +231,12 @@ export const INTAKE_DECISION_LABEL = {
   ignore: "忽略",
   would_accept: "本来会接",
   followup_direct: "话题直通",
+} as const;
+export const INTAKE_SOURCE_LABEL = {
+  user_paste: "用户粘贴",
+  github_issue: "GitHub Issue",
+  github_comment: "GitHub 评论",
+  github_pr: "GitHub PR",
 } as const;
 export const AUTH_ENVELOPE_TITLE = "差事授权范围";
 export const EXTERNAL_WATCHDOG_TITLE = "外部监护";

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +13,7 @@ import {
   fetchExternalWatchdogStatus,
   fetchIntakeLog,
   fetchIntakePolicy,
+  fetchIntakeRoutes,
   harnessBaseUrl,
   updateIntakePolicy,
 } from "@/lib/harness/client";
@@ -21,7 +23,9 @@ import type {
   IntakeLogEntry,
   IntakeMode,
   IntakePolicy,
+  IntakeSource,
   LegacyImportResult,
+  ThreadRouteEntry,
 } from "@/lib/harness/protocol";
 import {
   CLEAR_LEGACY_AFTER_IMPORT,
@@ -38,6 +42,7 @@ import {
   INTAKE_DECISION_LABEL,
   INTAKE_MODE_LABEL,
   INTAKE_MODERN,
+  INTAKE_SOURCE_LABEL,
   INTAKE_TITLE,
   LOCAL_STORAGE_MODERN,
   LOCAL_STORAGE_TITLE,
@@ -45,12 +50,13 @@ import {
 } from "@/lib/ui-terms";
 
 async function loadSuperagentPanelData() {
-  const [policy, log, watchdog] = await Promise.all([
+  const [policy, log, routes, watchdog] = await Promise.all([
     fetchIntakePolicy(),
     fetchIntakeLog(),
+    fetchIntakeRoutes(),
     fetchExternalWatchdogStatus(),
   ]);
-  return { policy, log, watchdog };
+  return { policy, log, routes, watchdog };
 }
 
 export function ConnectionsView() {
@@ -72,8 +78,11 @@ export function ConnectionsView() {
   const [importResult, setImportResult] = useState<LegacyImportResult | null>(null);
   const [policy, setPolicy] = useState<IntakePolicy | null>(null);
   const [intakeLog, setIntakeLog] = useState<IntakeLogEntry[]>([]);
+  const [routes, setRoutes] = useState<ThreadRouteEntry[]>([]);
   const [watchdogStatus, setWatchdogStatus] = useState<ExternalWatchdogStatus | null>(null);
   const [watchdogIncidents, setWatchdogIncidents] = useState<ExternalWatchdogIncident[]>([]);
+  const [refreshingWatchdog, setRefreshingWatchdog] = useState(false);
+  const [eventSource, setEventSource] = useState<IntakeSource>("user_paste");
   const [eventThread, setEventThread] = useState("github:issue#1");
   const [eventAuthor, setEventAuthor] = useState("ningyao955");
   const [eventTitle, setEventTitle] = useState("");
@@ -102,6 +111,7 @@ export function ConnectionsView() {
       if (cancelled) return;
       if (data.policy) setPolicy(data.policy);
       setIntakeLog(data.log);
+      setRoutes(data.routes);
       if (data.watchdog) {
         setWatchdogStatus(data.watchdog.status);
         setWatchdogIncidents(data.watchdog.incidents);
@@ -146,7 +156,7 @@ export function ConnectionsView() {
       const projectId = state.projects[0]?.id ?? "project-demo";
       const result = await ingestIntakeEvent({
         projectId,
-        source: "user_paste",
+        source: eventSource,
         threadKey: eventThread.trim() || `paste:${Date.now()}`,
         author: eventAuthor.trim() || "值班用户",
         title,
@@ -155,11 +165,26 @@ export function ConnectionsView() {
       if (result) {
         setEventTitle("");
         setEventBody("");
-        const log = await fetchIntakeLog();
+        const [log, nextRoutes] = await Promise.all([fetchIntakeLog(), fetchIntakeRoutes()]);
         setIntakeLog(log);
+        setRoutes(nextRoutes);
       }
     } finally {
       setSubmittingIntake(false);
+    }
+  }
+
+  async function handleRefreshWatchdog() {
+    if (refreshingWatchdog) return;
+    setRefreshingWatchdog(true);
+    try {
+      const data = await fetchExternalWatchdogStatus();
+      if (data) {
+        setWatchdogStatus(data.status);
+        setWatchdogIncidents(data.incidents);
+      }
+    } finally {
+      setRefreshingWatchdog(false);
     }
   }
 
@@ -261,36 +286,104 @@ export function ConnectionsView() {
                 规则版本：{policy?.policyVersion ?? "policy-v1"} · 同话题（threadKey）后续消息直接送入原差事
               </span>
             </div>
-            <div className="inline-actions" style={{ marginTop: 8 }}>
-              <Input
-                aria-label="话题标识"
-                placeholder="threadKey（例如 github:issue#1）"
-                value={eventThread}
-                onChange={(event) => setEventThread(event.target.value)}
-              />
-              <Input
-                aria-label="发起人"
-                placeholder="发起人"
-                value={eventAuthor}
-                onChange={(event) => setEventAuthor(event.target.value)}
-              />
-              <Input
-                aria-label="事件标题"
-                data-testid="intake-title-input"
-                placeholder="事件标题或粘贴的用户消息"
-                value={eventTitle}
-                onChange={(event) => setEventTitle(event.target.value)}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                data-testid="intake-submit-btn"
-                disabled={!eventTitle.trim() || submittingIntake}
-                onClick={() => void handleSubmitIntake()}
-              >
-                {submittingIntake ? "评估中…" : "送入接单评估"}
-              </Button>
+            <div className="intake-form-grid">
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="intake-source-select">
+                  事件来源
+                </label>
+                <select
+                  id="intake-source-select"
+                  data-testid="intake-source-select"
+                  className="console-control"
+                  value={eventSource}
+                  onChange={(event) => setEventSource(event.target.value as IntakeSource)}
+                >
+                  {(["user_paste", "github_issue", "github_comment", "github_pr"] as const).map((src) => (
+                    <option key={src} value={src}>
+                      {INTAKE_SOURCE_LABEL[src]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="intake-thread-input">
+                  话题标识 (threadKey)
+                </label>
+                <Input
+                  id="intake-thread-input"
+                  aria-label="话题标识"
+                  placeholder="例如 github:issue#1"
+                  value={eventThread}
+                  onChange={(event) => setEventThread(event.target.value)}
+                />
+              </div>
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="intake-author-input">
+                  发起人
+                </label>
+                <Input
+                  id="intake-author-input"
+                  aria-label="发起人"
+                  placeholder="发起人"
+                  value={eventAuthor}
+                  onChange={(event) => setEventAuthor(event.target.value)}
+                />
+              </div>
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="intake-title-input">
+                  事件标题
+                </label>
+                <Input
+                  id="intake-title-input"
+                  aria-label="事件标题"
+                  data-testid="intake-title-input"
+                  placeholder="事件标题或粘贴的用户消息"
+                  value={eventTitle}
+                  onChange={(event) => setEventTitle(event.target.value)}
+                />
+              </div>
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="intake-body-input">
+                  补充正文（可选）
+                </label>
+                <Input
+                  id="intake-body-input"
+                  aria-label="补充正文"
+                  data-testid="intake-body-input"
+                  placeholder="上下文或需求细节（留空则沿用标题）"
+                  value={eventBody}
+                  onChange={(event) => setEventBody(event.target.value)}
+                />
+              </div>
+              <div className="intake-field">
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="intake-submit-btn"
+                  disabled={!eventTitle.trim() || submittingIntake}
+                  onClick={() => void handleSubmitIntake()}
+                >
+                  {submittingIntake ? "评估中…" : "送入接单评估"}
+                </Button>
+              </div>
             </div>
+            {routes.length > 0 ? (
+              <div className="intake-routes-list" data-testid="intake-routes-list">
+                <span className="t-xs muted">已绑定话题直通（{routes.length} 条）</span>
+                <ul className="trace-list">
+                  {routes.slice(-6).reverse().map((route) => (
+                    <li key={route.threadKey}>
+                      <span className="t-xs mono">{route.threadKey}</span> →{" "}
+                      <span className="t-xs mono">{route.taskId}</span>{" "}
+                      <span className="t-xs muted">({route.policyVersion})</span>{" "}
+                      <Link className="t-xs" href={`/projects/${route.projectId}/tasks`}>
+                        查看差事
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {intakeLog.length > 0 ? (
               <ul className="trace-list" data-testid="intake-log-list" style={{ marginTop: 8 }}>
                 {[...intakeLog].reverse().slice(0, 8).map((entry) => (
@@ -337,6 +430,17 @@ export function ConnectionsView() {
           ) : null}
           {watchdogIncidents.length > 0 ? (
             <span className="t-xs muted">累计监护记录 {watchdogIncidents.length} 条</span>
+          ) : null}
+          {harnessStatus === "connected" ? (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="watchdog-refresh-btn"
+              disabled={refreshingWatchdog}
+              onClick={() => void handleRefreshWatchdog()}
+            >
+              {refreshingWatchdog ? "刷新中…" : "刷新状态"}
+            </Button>
           ) : null}
         </div>
       </section>

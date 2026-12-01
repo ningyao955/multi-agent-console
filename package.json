@@ -12,6 +12,7 @@
     "harness:supervised": "tsx src/harness/cli.ts supervise",
     "electron:prepare": "node scripts/prepare-electron.mjs",
     "electron:build:dir": "node scripts/prepare-electron.mjs && electron-builder --dir",
+    "electron:build:zip": "node scripts/prepare-electron.mjs && electron-builder --dir && node scripts/pack-win-zip.mjs",
     "electron:dev": "node scripts/prepare-electron.mjs --skip-next && electron .",
     "build": "next build",
     "start": "next start -H 127.0.0.1",
