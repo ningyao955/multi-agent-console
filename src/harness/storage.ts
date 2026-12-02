@@ -50,6 +50,10 @@ async function readJsonSafe<T>(filePath: string): Promise<T | null> {
   }
 }
 
+function isAllowedKeySlot(provider: string): boolean {
+  return isOfficialProvider(provider) || provider === "github";
+}
+
 export class LocalKeyStore {
   readonly filePath: string;
   private queue: Promise<void> = Promise.resolve();
@@ -72,7 +76,7 @@ export class LocalKeyStore {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const clean: KeyFileShape = {};
     for (const [provider, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!isOfficialProvider(provider) || !value || typeof value !== "object") continue;
+      if (!isAllowedKeySlot(provider) || !value || typeof value !== "object") continue;
       const rec = value as Partial<StoredKeyRecord>;
       if (typeof rec.secret !== "string" || classifyUserKey(rec.secret) !== "present") continue;
       clean[provider] = {
@@ -93,11 +97,14 @@ export class LocalKeyStore {
         ? { present: true, tail: entry.tail }
         : { present: false, tail: null };
     }
+    if (records.github) {
+      result.github = { present: true, tail: records.github.tail };
+    }
     return result;
   }
 
   async getSecret(provider: string): Promise<string | null> {
-    if (!isOfficialProvider(provider)) return null;
+    if (!isAllowedKeySlot(provider)) return null;
     const records = await this.readAllInternal();
     return records[provider]?.secret ?? null;
   }
@@ -115,8 +122,8 @@ export class LocalKeyStore {
     provider: string,
     secret: string,
   ): Promise<{ provider: string; present: boolean; tail: string | null }> {
-    if (!isOfficialProvider(provider)) {
-      throw new Error(`不支持的官方厂商：${provider}`);
+    if (!isAllowedKeySlot(provider)) {
+      throw new Error(`不支持的密钥槽位：${provider}`);
     }
     const trimmed = secret.trim();
     if (classifyUserKey(trimmed) !== "present") {
@@ -136,7 +143,7 @@ export class LocalKeyStore {
   }
 
   async deleteKey(provider: string): Promise<void> {
-    if (!isOfficialProvider(provider)) return;
+    if (!isAllowedKeySlot(provider)) return;
     await this.enqueue(async () => {
       const records = await this.readAllInternal();
       if (!(provider in records)) return;

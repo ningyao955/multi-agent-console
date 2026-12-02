@@ -244,6 +244,13 @@ export const EXTERNAL_WATCHDOG_MODERN = "External Watchdog";
 export const EXTERNAL_WATCHDOG_NOTE = "独立于宗门内「护法」规则巡查；负责监护引擎进程存活与卡死重启。";
 export const STRUCTURED_QUESTION_HINT = "需要你拍板选择：";
 
+export const GITHUB_POLLER_TITLE = "GitHub 自动轮询";
+export const GITHUB_POLLER_MODERN = "GitHub Poller";
+export const GITHUB_POLLER_NOTE = "定时拉取指定仓库的新 Issue / PR 与评论，直接送入上方接单观察或自动接单流程；Token 仅存本机 keys.json。";
+export const WORKTREE_TITLE = "隔离工作区与分支";
+export const WORKTREE_MODERN = "Git Worktree";
+export const WORKTREE_NOTE = "主工作区为 Git 仓库时，每笔差事自动检出独立 git worktree 分支；非 Git 目录自动回退为独立隔离目录。";
+
 export const ROLES_SIDEBAR_TITLE = "职位";
 export const ROLE_GROUP_CORE = "中枢";
 export const ROLE_GROUP_WORKERS = "子弟";

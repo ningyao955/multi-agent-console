@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import type { HarnessEvent } from "@/lib/harness/protocol";
 import { HarnessRuntime } from "./agent-loop";
 import {
@@ -14,7 +16,14 @@ import {
 } from "./external-watchdog";
 import { IntakeManager } from "./intake";
 import { createHarnessServer } from "./server";
-import { taskWorkspacePath } from "./workspaces";
+import {
+  listTaskWorkspaces,
+  prepareTaskWorkspace,
+  removeTaskWorkspace,
+  taskWorkspacePath,
+} from "./workspaces";
+
+const execFileAsync = promisify(execFile);
 
 const TEST_KEY = "sk-stage4-superagent-key-1234";
 
@@ -431,6 +440,239 @@ test("Harness HTTP server exposes /intake/* and /watchdog/status routes", async 
       assert.equal(wdRes.status, 200);
       const wdBody = (await wdRes.json()) as { status: { state: string } };
       assert.equal(wdBody.status.state, "standalone");
+    } finally {
+      await handle.close();
+    }
+  });
+});
+
+test("prepareTaskWorkspace creates isolated git worktree branches without dirtying repo root and cleans up safely", async () => {
+  await withTempDir(async (dir) => {
+    const repoDir = path.join(dir, "repo");
+    const dataDir = path.join(dir, "data");
+    const plainDir = path.join(dir, "not-a-git-repo");
+    await mkdir(repoDir, { recursive: true });
+    await mkdir(plainDir, { recursive: true });
+
+    await execFileAsync("git", ["init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.email", "test@yishitang.local"], {
+      cwd: repoDir,
+      windowsHide: true,
+    });
+    await execFileAsync("git", ["config", "user.name", "Yishitang Test"], {
+      cwd: repoDir,
+      windowsHide: true,
+    });
+    await writeFile(path.join(repoDir, "README.md"), "# Base\n", "utf8");
+    await execFileAsync("git", ["add", "README.md"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repoDir, windowsHide: true });
+
+    const wsA = await prepareTaskWorkspace({
+      dataDir,
+      taskId: "task-alpha",
+      sourceWorkspaceRoot: repoDir,
+    });
+    const wsB = await prepareTaskWorkspace({
+      dataDir,
+      taskId: "task-beta",
+      sourceWorkspaceRoot: repoDir,
+    });
+
+    assert.equal(wsA.mode, "git_worktree");
+    assert.equal(wsB.mode, "git_worktree");
+    assert.equal(wsA.branchName, "yishitang/task-task-alpha");
+    assert.equal(wsB.branchName, "yishitang/task-task-beta");
+    assert.notEqual(wsA.workspaceDir, wsB.workspaceDir);
+    assert.equal((await readFile(path.join(wsA.workspaceDir, "README.md"), "utf8")).trim(), "# Base");
+
+    // Modifying files in task-alpha must not affect repo root or task-beta.
+    await writeFile(path.join(wsA.workspaceDir, "README.md"), "# Edited by Alpha\n", "utf8");
+    assert.equal((await readFile(path.join(repoDir, "README.md"), "utf8")).trim(), "# Base");
+    assert.equal((await readFile(path.join(wsB.workspaceDir, "README.md"), "utf8")).trim(), "# Base");
+
+    // Re-calling prepareTaskWorkspace on same taskId reuses existing worktree cleanly.
+    const wsAReused = await prepareTaskWorkspace({
+      dataDir,
+      taskId: "task-alpha",
+      sourceWorkspaceRoot: repoDir,
+    });
+    assert.equal(wsAReused.mode, "git_worktree");
+    assert.equal(wsAReused.branchName, "yishitang/task-task-alpha");
+
+    // Non-git root falls back gracefully to directory isolation.
+    const wsFallback = await prepareTaskWorkspace({
+      dataDir,
+      taskId: "task-plain",
+      sourceWorkspaceRoot: plainDir,
+    });
+    assert.equal(wsFallback.mode, "directory");
+    assert.equal(wsFallback.branchName, undefined);
+
+    const listed = await listTaskWorkspaces(dataDir);
+    assert.equal(listed.length, 3);
+
+    const removed = await removeTaskWorkspace(dataDir, "task-alpha");
+    assert.equal(removed.removed, true);
+    assert.equal(existsSync(wsA.workspaceDir), false);
+    assert.equal(existsSync(wsB.workspaceDir), true);
+    assert.equal((await readFile(path.join(repoDir, "README.md"), "utf8")).trim(), "# Base");
+  });
+});
+
+test("GitHubPoller polls issues/PRs/comments into IntakeManager with dedupe, followup_direct, and zero token leaks", async () => {
+  await withTempDir(async (dir) => {
+    const ghSecret = "ghp_superSecretTokenValue9876";
+    let phase = 1;
+    let sawAuthHeader = false;
+
+    const handle = await createHarnessServer({
+      port: 0,
+      workspaceRoot: path.join(dir, "ws"),
+      dataDir: dir,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const auth = new Headers(init?.headers).get("authorization") ?? "";
+        if (auth === `Bearer ${ghSecret}`) sawAuthHeader = true;
+
+        if (url.includes("/issues/comments")) {
+          if (phase === 1) {
+            return new Response(JSON.stringify([]), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify([
+              {
+                id: 9001,
+                issue_url: "https://api.github.com/repos/ningyao955/multi-agent-console/issues/50",
+                body: "补充一下复现步骤",
+                updated_at: "2026-12-02T09:05:00.000Z",
+                user: { login: "ningyao955" },
+              },
+            ]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (url.includes("/issues")) {
+          if (phase === 1) {
+            return new Response(
+              JSON.stringify([
+                {
+                  number: 42,
+                  title: "修复侧边栏思维导图缩放",
+                  body: "请检查滚轮缩放",
+                  updated_at: "2026-12-02T08:00:00.000Z",
+                  user: { login: "ningyao955" },
+                  labels: [{ name: "enhancement" }],
+                },
+                {
+                  number: 43,
+                  title: "chore: update deps",
+                  body: "bot pr",
+                  updated_at: "2026-12-02T08:01:00.000Z",
+                  user: { login: "dependabot[bot]" },
+                  pull_request: { url: "https://api.github.com/repos/ningyao955/multi-agent-console/pulls/43" },
+                },
+              ]),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify([
+              {
+                number: 50,
+                title: "自动接单修复构建",
+                body: "请帮忙自动修复",
+                updated_at: "2026-12-02T09:00:00.000Z",
+                user: { login: "ningyao955" },
+                labels: [{ name: "bug" }],
+              },
+            ]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    try {
+      // Save GitHub token into local keyStore; verify zero leakage in poller config & HTTP responses.
+      const saveKeyRes = await fetch(`${handle.url}/storage/keys/github`, {
+        method: "PUT",
+        headers: { "X-Console-Key": ghSecret },
+      });
+      assert.equal(saveKeyRes.status, 200);
+
+      const putPoller = await fetch(`${handle.url}/intake/poller`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: false,
+          projectId: "proj-gh",
+          repos: ["ningyao955/multi-agent-console"],
+          intervalSeconds: 60,
+        }),
+      });
+      assert.equal(putPoller.status, 200);
+      const putText = await putPoller.text();
+      assert.equal(putText.includes(ghSecret), false, "poller HTTP response must never echo token");
+      const putJson = JSON.parse(putText) as {
+        status: { tokenPresent: boolean; tokenTail: string | null };
+      };
+      assert.equal(putJson.status.tokenPresent, true);
+      assert.equal(putJson.status.tokenTail, "9876");
+
+      const configDisk = await readFile(path.join(dir, "github-poller.json"), "utf8");
+      assert.equal(configDisk.includes(ghSecret), false, "github-poller.json must never persist token");
+
+      // Phase 1 (observe mode): issue #42 -> would_accept, bot PR #43 -> ignore
+      const run1 = await fetch(`${handle.url}/intake/poller/poll-now`, { method: "POST" });
+      assert.equal(run1.status, 200);
+      const run1Body = (await run1.json()) as {
+        processedItems: number;
+        observedCount: number;
+        ignoredCount: number;
+      };
+      assert.equal(sawAuthHeader, true);
+      assert.equal(run1Body.processedItems, 2);
+      assert.equal(run1Body.observedCount, 1);
+      assert.equal(run1Body.ignoredCount, 1);
+
+      // Re-polling same phase deduplicates cleanly
+      const run1Dup = await fetch(`${handle.url}/intake/poller/poll-now`, { method: "POST" });
+      const run1DupBody = (await run1Dup.json()) as { processedItems: number };
+      assert.equal(run1DupBody.processedItems, 0);
+
+      // Switch to auto mode, advance to phase 2 (issue #50 + follow-up comment on #50)
+      await fetch(`${handle.url}/intake/policy`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "auto" }),
+      });
+      phase = 2;
+      const run2 = await fetch(`${handle.url}/intake/poller/poll-now`, { method: "POST" });
+      const run2Body = (await run2.json()) as {
+        processedItems: number;
+        acceptedCount: number;
+        followupCount: number;
+      };
+      assert.equal(run2Body.processedItems, 2);
+      assert.equal(run2Body.acceptedCount, 1);
+      assert.equal(run2Body.followupCount, 1);
+
+      // Verify /workspaces GET + DELETE routes
+      await prepareTaskWorkspace({ dataDir: dir, taskId: "task-http-ws" });
+      const wsListRes = await fetch(`${handle.url}/workspaces`);
+      assert.equal(wsListRes.status, 200);
+      const wsListBody = (await wsListRes.json()) as { workspaces: { taskId: string }[] };
+      assert.ok(wsListBody.workspaces.some((w) => w.taskId === "task-http-ws"));
+
+      const wsDelRes = await fetch(`${handle.url}/workspaces/task-http-ws`, { method: "DELETE" });
+      assert.equal(wsDelRes.status, 200);
+      const wsDelBody = (await wsDelRes.json()) as { removed: boolean };
+      assert.equal(wsDelBody.removed, true);
     } finally {
       await handle.close();
     }

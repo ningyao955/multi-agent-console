@@ -10,21 +10,31 @@ import { fetchCredentialProbe } from "@/lib/providers";
 import { initialConnectionPhase, type ConnectionPhase } from "@/lib/providers/connection-status";
 import { KeyPanel, type SharedRow } from "@/components/settings/key-panel";
 import {
+  deleteHarnessKey,
+  deleteTaskWorkspace,
   fetchExternalWatchdogStatus,
+  fetchGitHubPollerStatus,
   fetchIntakeLog,
   fetchIntakePolicy,
   fetchIntakeRoutes,
+  fetchTaskWorkspaces,
   harnessBaseUrl,
+  saveHarnessKey,
+  triggerGitHubPollNow,
+  updateGitHubPollerConfig,
   updateIntakePolicy,
 } from "@/lib/harness/client";
 import type {
   ExternalWatchdogIncident,
   ExternalWatchdogStatus,
+  GitHubPollRunResult,
+  GitHubPollerStatus,
   IntakeLogEntry,
   IntakeMode,
   IntakePolicy,
   IntakeSource,
   LegacyImportResult,
+  TaskWorkspaceInfo,
   ThreadRouteEntry,
 } from "@/lib/harness/protocol";
 import {
@@ -33,6 +43,9 @@ import {
   EXTERNAL_WATCHDOG_MODERN,
   EXTERNAL_WATCHDOG_NOTE,
   EXTERNAL_WATCHDOG_TITLE,
+  GITHUB_POLLER_MODERN,
+  GITHUB_POLLER_NOTE,
+  GITHUB_POLLER_TITLE,
   HARNESS_DESKTOP_HINT,
   HARNESS_LABEL,
   HARNESS_MODERN,
@@ -47,16 +60,21 @@ import {
   LOCAL_STORAGE_MODERN,
   LOCAL_STORAGE_TITLE,
   STORAGE_WEB_HINT,
+  WORKTREE_MODERN,
+  WORKTREE_NOTE,
+  WORKTREE_TITLE,
 } from "@/lib/ui-terms";
 
 async function loadSuperagentPanelData() {
-  const [policy, log, routes, watchdog] = await Promise.all([
+  const [policy, log, routes, watchdog, poller, workspaces] = await Promise.all([
     fetchIntakePolicy(),
     fetchIntakeLog(),
     fetchIntakeRoutes(),
     fetchExternalWatchdogStatus(),
+    fetchGitHubPollerStatus(),
+    fetchTaskWorkspaces(),
   ]);
-  return { policy, log, routes, watchdog };
+  return { policy, log, routes, watchdog, poller, workspaces };
 }
 
 export function ConnectionsView() {
@@ -88,6 +106,19 @@ export function ConnectionsView() {
   const [eventTitle, setEventTitle] = useState("");
   const [eventBody, setEventBody] = useState("");
   const [submittingIntake, setSubmittingIntake] = useState(false);
+  const [pollerStatus, setPollerStatus] = useState<GitHubPollerStatus | null>(null);
+  const [pollerEnabled, setPollerEnabled] = useState(false);
+  const [pollerRepos, setPollerRepos] = useState("");
+  const [pollerInterval, setPollerInterval] = useState("120");
+  const [pollerIssues, setPollerIssues] = useState(true);
+  const [pollerPrs, setPollerPrs] = useState(true);
+  const [pollerComments, setPollerComments] = useState(true);
+  const [githubTokenInput, setGithubTokenInput] = useState("");
+  const [savingPoller, setSavingPoller] = useState(false);
+  const [pollingNow, setPollingNow] = useState(false);
+  const [lastPollSummary, setLastPollSummary] = useState<GitHubPollRunResult | null>(null);
+  const [workspaces, setWorkspaces] = useState<TaskWorkspaceInfo[]>([]);
+  const [refreshingWorkspaces, setRefreshingWorkspaces] = useState(false);
 
   const harnessStatus = state.harnessStatus ?? "checking";
 
@@ -116,6 +147,16 @@ export function ConnectionsView() {
         setWatchdogStatus(data.watchdog.status);
         setWatchdogIncidents(data.watchdog.incidents);
       }
+      if (data.poller) {
+        setPollerStatus(data.poller);
+        setPollerEnabled(data.poller.config.enabled);
+        setPollerRepos(data.poller.config.repos.join(", "));
+        setPollerInterval(String(data.poller.config.intervalSeconds));
+        setPollerIssues(data.poller.config.includeIssues);
+        setPollerPrs(data.poller.config.includePullRequests);
+        setPollerComments(data.poller.config.includeComments);
+      }
+      setWorkspaces(data.workspaces);
     });
     return () => {
       cancelled = true;
@@ -185,6 +226,87 @@ export function ConnectionsView() {
       }
     } finally {
       setRefreshingWatchdog(false);
+    }
+  }
+
+  async function handleSavePoller() {
+    if (savingPoller) return;
+    setSavingPoller(true);
+    try {
+      const repos = pollerRepos
+        .split(/[\s,，]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const projectId = state.projects[0]?.id ?? "project-demo";
+      const updated = await updateGitHubPollerConfig({
+        enabled: pollerEnabled,
+        projectId,
+        repos,
+        intervalSeconds: Number(pollerInterval) || 120,
+        includeIssues: pollerIssues,
+        includePullRequests: pollerPrs,
+        includeComments: pollerComments,
+      });
+      if (updated) {
+        setPollerStatus(updated);
+        setPollerRepos(updated.config.repos.join(", "));
+        setPollerInterval(String(updated.config.intervalSeconds));
+      }
+    } finally {
+      setSavingPoller(false);
+    }
+  }
+
+  async function handleSaveGitHubToken() {
+    const trimmed = githubTokenInput.trim();
+    if (!trimmed) return;
+    const saved = await saveHarnessKey("github", trimmed);
+    if (saved) {
+      setGithubTokenInput("");
+      const nextStatus = await fetchGitHubPollerStatus();
+      if (nextStatus) setPollerStatus(nextStatus);
+    }
+  }
+
+  async function handleClearGitHubToken() {
+    const ok = await deleteHarnessKey("github");
+    if (ok) {
+      const nextStatus = await fetchGitHubPollerStatus();
+      if (nextStatus) setPollerStatus(nextStatus);
+    }
+  }
+
+  async function handlePollNow() {
+    if (pollingNow) return;
+    setPollingNow(true);
+    try {
+      const run = await triggerGitHubPollNow();
+      if (run) {
+        setLastPollSummary(run);
+        setPollerStatus(run.status);
+        const [log, nextRoutes] = await Promise.all([fetchIntakeLog(), fetchIntakeRoutes()]);
+        setIntakeLog(log);
+        setRoutes(nextRoutes);
+      }
+    } finally {
+      setPollingNow(false);
+    }
+  }
+
+  async function handleRefreshWorkspaces() {
+    if (refreshingWorkspaces) return;
+    setRefreshingWorkspaces(true);
+    try {
+      setWorkspaces(await fetchTaskWorkspaces());
+    } finally {
+      setRefreshingWorkspaces(false);
+    }
+  }
+
+  async function handleDeleteWorkspace(taskId: string) {
+    const ok = await deleteTaskWorkspace(taskId);
+    if (ok) {
+      setWorkspaces((prev) => prev.filter((item) => item.taskId !== taskId));
     }
   }
 
@@ -405,6 +527,205 @@ export function ConnectionsView() {
           <div className="alert-row">
             <strong>{DESKTOP_REQUIRED}</strong>
             <span className="t-sm muted">连接本机引擎后可切换观察/自动接单模式并查看评估日志。</span>
+          </div>
+        )}
+      </section>
+
+      <section className="project-section" aria-labelledby="gh-poller-title" data-testid="github-poller-section">
+        <h2 id="gh-poller-title" className="t-md">
+          {GITHUB_POLLER_TITLE} <span className="t-xs muted">{GITHUB_POLLER_MODERN}</span>
+        </h2>
+        {harnessStatus === "connected" ? (
+          <div className="worker-block" data-testid="github-poller-card">
+            <p className="t-sm muted">{GITHUB_POLLER_NOTE}</p>
+            <div className="intake-form-grid">
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="poller-repos-input">
+                  监控仓库（owner/repo，逗号分隔）
+                </label>
+                <Input
+                  id="poller-repos-input"
+                  data-testid="poller-repos-input"
+                  placeholder="例如 ningyao955/multi-agent-console"
+                  value={pollerRepos}
+                  onChange={(event) => setPollerRepos(event.target.value)}
+                />
+              </div>
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="poller-interval-input">
+                  轮询间隔（秒，最低 30）
+                </label>
+                <Input
+                  id="poller-interval-input"
+                  data-testid="poller-interval-input"
+                  type="number"
+                  min={30}
+                  max={3600}
+                  value={pollerInterval}
+                  onChange={(event) => setPollerInterval(event.target.value)}
+                />
+              </div>
+              <div className="intake-field">
+                <label className="t-xs muted" htmlFor="poller-token-input">
+                  GitHub Token（可选，私有库或提高限额）
+                </label>
+                <div className="inline-actions">
+                  <Input
+                    id="poller-token-input"
+                    data-testid="poller-token-input"
+                    type="password"
+                    placeholder={
+                      pollerStatus?.tokenPresent
+                        ? `已存 ${pollerStatus.tokenTail ? `····${pollerStatus.tokenTail}` : "Token"}（留空保持不变）`
+                        : "粘贴 ghp_… 或 github_pat_…"
+                    }
+                    value={githubTokenInput}
+                    onChange={(event) => setGithubTokenInput(event.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    data-testid="poller-token-save"
+                    disabled={!githubTokenInput.trim()}
+                    onClick={() => void handleSaveGitHubToken()}
+                  >
+                    存入 Token
+                  </Button>
+                  {pollerStatus?.tokenPresent ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      data-testid="poller-token-clear"
+                      onClick={() => void handleClearGitHubToken()}
+                    >
+                      清除
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            <div className="inline-actions" style={{ marginTop: 8 }}>
+              <label className="switch-row">
+                <input
+                  type="checkbox"
+                  data-testid="poller-enabled-toggle"
+                  checked={pollerEnabled}
+                  onChange={(event) => setPollerEnabled(event.target.checked)}
+                />
+                <span className="t-sm">开启后台自动轮询</span>
+              </label>
+              <label className="switch-row">
+                <input
+                  type="checkbox"
+                  checked={pollerIssues}
+                  onChange={(event) => setPollerIssues(event.target.checked)}
+                />
+                <span className="t-xs">Issues</span>
+              </label>
+              <label className="switch-row">
+                <input
+                  type="checkbox"
+                  checked={pollerPrs}
+                  onChange={(event) => setPollerPrs(event.target.checked)}
+                />
+                <span className="t-xs">PR</span>
+              </label>
+              <label className="switch-row">
+                <input
+                  type="checkbox"
+                  checked={pollerComments}
+                  onChange={(event) => setPollerComments(event.target.checked)}
+                />
+                <span className="t-xs">评论跟进</span>
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="poller-save-btn"
+                disabled={savingPoller}
+                onClick={() => void handleSavePoller()}
+              >
+                {savingPoller ? "保存中…" : "保存轮询配置"}
+              </Button>
+              <Button
+                type="button"
+                data-testid="poller-run-now-btn"
+                disabled={pollingNow}
+                onClick={() => void handlePollNow()}
+              >
+                {pollingNow ? "拉取中…" : "立即轮询一次"}
+              </Button>
+            </div>
+
+            <p className="t-xs muted" data-testid="poller-status-line" style={{ marginTop: 8 }}>
+              状态：{pollerStatus?.running ? `后台运行中（每 ${pollerStatus.config.intervalSeconds} 秒）` : "未启动"}
+              {" · "}累计轮询 {pollerStatus?.totalPolls ?? 0} 次 · 已送入接单 {pollerStatus?.processedCount ?? 0} 条
+              {pollerStatus?.tokenPresent
+                ? ` · Token ${pollerStatus.tokenTail ? `····${pollerStatus.tokenTail}` : "已存"}`
+                : " · 未填 Token（公开仓库可用）"}
+              {lastPollSummary
+                ? ` · 本次处理 ${lastPollSummary.processedItems} 条（接单 ${lastPollSummary.acceptedCount} / 观察 ${lastPollSummary.observedCount} / 直通 ${lastPollSummary.followupCount}）`
+                : ""}
+              {pollerStatus?.lastError ? ` · 最近异常：${pollerStatus.lastError}` : ""}
+            </p>
+          </div>
+        ) : (
+          <div className="alert-row">
+            <strong>{DESKTOP_REQUIRED}</strong>
+            <span className="t-sm muted">连接本机引擎后可启用 GitHub Issue / PR 后台自动轮询。</span>
+          </div>
+        )}
+      </section>
+
+      <section className="project-section" aria-labelledby="worktree-title" data-testid="worktree-section">
+        <h2 id="worktree-title" className="t-md">
+          {WORKTREE_TITLE} <span className="t-xs muted">{WORKTREE_MODERN}</span>
+        </h2>
+        {harnessStatus === "connected" ? (
+          <div className="worker-block" data-testid="worktree-list-card">
+            <div className="inline-actions">
+              <span className="t-sm muted">{WORKTREE_NOTE}</span>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="worktree-refresh-btn"
+                disabled={refreshingWorkspaces}
+                onClick={() => void handleRefreshWorkspaces()}
+              >
+                {refreshingWorkspaces ? "刷新中…" : "刷新列表"}
+              </Button>
+            </div>
+            {workspaces.length === 0 ? (
+              <p className="t-xs muted" style={{ marginTop: 8 }}>
+                暂无活动中的隔离工作区；有差事在本机引擎启动后会自动生成对应分支或目录。
+              </p>
+            ) : (
+              <ul className="trace-list" data-testid="worktree-items-list" style={{ marginTop: 8 }}>
+                {workspaces.map((ws) => (
+                  <li key={ws.taskId} className="alert-row">
+                    <span className="t-xs mono">{ws.taskId}</span>
+                    <span className="t-xs">
+                      {ws.mode === "git_worktree" ? `git worktree · ${ws.branchName ?? ""}` : "独立目录"}
+                    </span>
+                    <span className="t-xs muted mono truncate-1">{ws.workspaceDir}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      data-testid={`worktree-delete-${ws.taskId}`}
+                      onClick={() => void handleDeleteWorkspace(ws.taskId)}
+                    >
+                      清理
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <div className="alert-row">
+            <strong>{DESKTOP_REQUIRED}</strong>
+            <span className="t-sm muted">连接本机引擎后可查看和清理每笔差事的独立 Git Worktree 分支工作区。</span>
           </div>
         )}
       </section>

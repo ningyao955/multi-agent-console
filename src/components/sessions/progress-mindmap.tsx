@@ -613,6 +613,12 @@ export function ProgressMindMap({
                   {selectedNode.task.authorizationEnvelope.maxStep}
                 </p>
               ) : null}
+              {selectedNode.task.workspaceBranch ? (
+                <p className="t-xs muted mono truncate-1">
+                  分支：{selectedNode.task.workspaceBranch}
+                  {selectedNode.task.workspaceMode === "git_worktree" ? " (worktree)" : ""}
+                </p>
+              ) : null}
               {selectedNode.task.workspaceDir ? (
                 <p className="t-xs muted mono truncate-1">工作区：{selectedNode.task.workspaceDir}</p>
               ) : null}

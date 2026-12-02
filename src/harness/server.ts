@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   DEFAULT_HARNESS_PORT,
+  type GitHubPollerConfig,
   type HarnessEvent,
   type HarnessHealth,
   type HarnessStateResponse,
@@ -15,9 +17,11 @@ import {
 import type { PersistedConsole } from "@/lib/persist";
 import { HarnessRuntime, type HarnessRuntimeOptions, type HarnessSecrets } from "./agent-loop";
 import { readExternalWatchdogIncidents, readExternalWatchdogStatus } from "./external-watchdog";
+import { GitHubPoller } from "./github-poller";
 import { IntakeManager } from "./intake";
 import { checkModelWithKey } from "./llm-client";
 import { importLegacyPayload, LocalKeyStore, LocalStateStore } from "./storage";
+import { listTaskWorkspaces, removeTaskWorkspace } from "./workspaces";
 
 export interface HarnessServerOptions extends Partial<HarnessRuntimeOptions> {
   port?: number;
@@ -29,6 +33,7 @@ export interface HarnessServerHandle {
   stateStore: LocalStateStore;
   keyStore: LocalKeyStore;
   intake: IntakeManager;
+  githubPoller: GitHubPoller;
   port: number;
   url: string;
   close: () => Promise<void>;
@@ -134,6 +139,41 @@ export async function createHarnessServer(
   const stateStore = new LocalStateStore(dataDir);
   const keyStore = new LocalKeyStore(dataDir);
   const intake = new IntakeManager(dataDir);
+  const githubPoller = new GitHubPoller({
+    dataDir,
+    intake,
+    keyStore,
+    fetchImpl: options.fetchImpl,
+    githubApiBase: options.githubApiBase,
+    env: options.env,
+    onProcessed: async (result, event) => {
+      if ((result.decision === "accept" || result.decision === "followup_direct") && result.route) {
+        await runtime.eventLog.append({
+          id: `evt-${crypto.randomUUID()}`,
+          type: "item.started",
+          sessionId: result.route.sessionId,
+          turnId: `intake-${result.entry.id}`,
+          projectId: event.projectId,
+          agentId: "intake-poller",
+          taskId: result.route.taskId,
+          at: result.entry.at,
+          itemKind: "status",
+          status: "completed",
+          summary:
+            result.decision === "accept"
+              ? `GitHub 轮询已自动接单：${event.title}`
+              : `GitHub 轮询已直通跟进：${event.title}`,
+          payload: {
+            intakeDecision: result.decision,
+            route: result.route,
+            authorizationEnvelope: result.authorizationEnvelope,
+            event,
+          },
+        });
+      }
+    },
+  });
+  await githubPoller.start();
 
   const server = http.createServer(async (req, res) => {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
@@ -206,6 +246,39 @@ export async function createHarnessServer(
         }
         const result = await intake.processEvent(event);
         sendJson(res, 200, result, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/intake/poller") {
+        const status = await githubPoller.getStatus();
+        sendJson(res, 200, { status }, origin);
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/intake/poller") {
+        const patch = await readJsonBody<Partial<GitHubPollerConfig>>(req);
+        const status = await githubPoller.updateConfig(patch);
+        sendJson(res, 200, { status }, origin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/intake/poller/poll-now") {
+        const result = await githubPoller.pollNow();
+        sendJson(res, 200, result, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/workspaces") {
+        const workspaces = await listTaskWorkspaces(dataDir);
+        sendJson(res, 200, { workspaces }, origin);
+        return;
+      }
+
+      const workspaceDeleteMatch = /^\/workspaces\/([^/]+)$/.exec(pathname);
+      if (req.method === "DELETE" && workspaceDeleteMatch) {
+        const taskId = decodeURIComponent(workspaceDeleteMatch[1]);
+        const result = await removeTaskWorkspace(dataDir, taskId);
+        sendJson(res, 200, { ok: true, ...result }, origin);
         return;
       }
 
@@ -377,7 +450,7 @@ export async function createHarnessServer(
         const storedSecrets = await keyStore.getAllSecrets();
         const mergedSecrets: HarnessSecrets = {
           keysByProvider: { ...storedSecrets, ...headerSecrets.keysByProvider },
-          githubToken: headerSecrets.githubToken,
+          githubToken: headerSecrets.githubToken ?? storedSecrets.github ?? undefined,
         };
         const started = await runtime.startTurn(body, mergedSecrets);
         sendJson(res, 202, started, origin);
@@ -467,11 +540,14 @@ export async function createHarnessServer(
     stateStore,
     keyStore,
     intake,
+    githubPoller,
     port: boundPort,
     url: boundUrl,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: () => {
+      githubPoller.stop();
+      return new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
-      }),
+      });
+    },
   };
 }

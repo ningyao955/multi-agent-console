@@ -573,6 +573,64 @@ test("Stage 4 UI renders structured question options, TaskDrawer authorization e
       },
       incidents: [],
     }),
+    fetchGitHubPollerStatus: async () => ({
+      config: {
+        enabled: true,
+        projectId: demoProjectId,
+        repos: ["ningyao955/multi-agent-console"],
+        intervalSeconds: 90,
+        includeIssues: true,
+        includePullRequests: true,
+        includeComments: true,
+      },
+      running: true,
+      tokenPresent: true,
+      tokenTail: "7788",
+      totalPolls: 3,
+      processedCount: 2,
+      lastBatchCount: 1,
+      lastError: null,
+    }),
+    triggerGitHubPollNow: async () => ({
+      polledAt: "2026-12-02T09:00:00.000Z",
+      reposChecked: 1,
+      fetchedItems: 1,
+      processedItems: 1,
+      acceptedCount: 0,
+      observedCount: 1,
+      followupCount: 0,
+      ignoredCount: 0,
+      errors: [],
+      status: {
+        config: {
+          enabled: true,
+          projectId: demoProjectId,
+          repos: ["ningyao955/multi-agent-console"],
+          intervalSeconds: 90,
+          includeIssues: true,
+          includePullRequests: true,
+          includeComments: true,
+        },
+        running: true,
+        tokenPresent: true,
+        tokenTail: "7788",
+        totalPolls: 4,
+        processedCount: 3,
+        lastBatchCount: 1,
+        lastError: null,
+      },
+    }),
+    fetchTaskWorkspaces: async () => [
+      {
+        taskId: "task-wt-1",
+        workspaceDir: "/home/user/.yishitang/workspaces/task-wt-1",
+        mode: "git_worktree",
+        repoRoot: "/home/user/repo",
+        branchName: "yishitang/task-task-wt-1",
+        createdAt: "2026-12-02T09:00:00.000Z",
+      },
+    ],
+    deleteTaskWorkspace: async () => true,
   });
 
   const React = await import("react");
@@ -666,6 +724,34 @@ test("Stage 4 UI renders structured question options, TaskDrawer authorization e
       dom.window.document.querySelector("[data-testid='external-watchdog-card']")?.textContent ?? "",
       /运行中（healthy）/,
     );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='poller-status-line']")?.textContent ?? "",
+      /后台运行中（每 90 秒）/,
+    );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='poller-status-line']")?.textContent ?? "",
+      /····7788/,
+    );
+    const pollNowBtn = dom.window.document.querySelector("[data-testid='poller-run-now-btn']");
+    assert.ok(pollNowBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      pollNowBtn.click();
+    });
+    assert.match(
+      dom.window.document.querySelector("[data-testid='poller-status-line']")?.textContent ?? "",
+      /本次处理 1 条/,
+    );
+
+    assert.match(
+      dom.window.document.querySelector("[data-testid='worktree-items-list']")?.textContent ?? "",
+      /yishitang\/task-task-wt-1/,
+    );
+    const deleteWsBtn = dom.window.document.querySelector("[data-testid='worktree-delete-task-wt-1']");
+    assert.ok(deleteWsBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      deleteWsBtn.click();
+    });
+    assert.equal(dom.window.document.querySelector("[data-testid='worktree-items-list']"), null);
   } finally {
     await React.act(async () => root.unmount());
     setHarnessClientOverride(null);
@@ -748,6 +834,64 @@ test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker rol
       },
       incidents: [],
     }),
+    fetchGitHubPollerStatus: async () => ({
+      config: {
+        enabled: true,
+        projectId: demoProjectId,
+        repos: ["ningyao955/multi-agent-console"],
+        intervalSeconds: 90,
+        includeIssues: true,
+        includePullRequests: true,
+        includeComments: true,
+      },
+      running: true,
+      tokenPresent: true,
+      tokenTail: "7788",
+      totalPolls: 3,
+      processedCount: 2,
+      lastBatchCount: 1,
+      lastError: null,
+    }),
+    triggerGitHubPollNow: async () => ({
+      polledAt: "2026-12-02T09:00:00.000Z",
+      reposChecked: 1,
+      fetchedItems: 1,
+      processedItems: 1,
+      acceptedCount: 0,
+      observedCount: 1,
+      followupCount: 0,
+      ignoredCount: 0,
+      errors: [],
+      status: {
+        config: {
+          enabled: true,
+          projectId: demoProjectId,
+          repos: ["ningyao955/multi-agent-console"],
+          intervalSeconds: 90,
+          includeIssues: true,
+          includePullRequests: true,
+          includeComments: true,
+        },
+        running: true,
+        tokenPresent: true,
+        tokenTail: "7788",
+        totalPolls: 4,
+        processedCount: 3,
+        lastBatchCount: 1,
+        lastError: null,
+      },
+    }),
+    fetchTaskWorkspaces: async () => [
+      {
+        taskId: "task-wt-1",
+        workspaceDir: "/home/user/.yishitang/workspaces/task-wt-1",
+        mode: "git_worktree",
+        repoRoot: "/home/user/repo",
+        branchName: "yishitang/task-task-wt-1",
+        createdAt: "2026-12-02T09:00:00.000Z",
+      },
+    ],
+    deleteTaskWorkspace: async () => true,
   });
 
   const React = await import("react");

@@ -147,6 +147,10 @@ const DELEGATE_SCHEMA: ToolSchema = {
       goal: { type: "string", description: "要子弟完成的具体目标" },
       outOfScope: { type: "string", description: "不做什么（边界约束）" },
       artifact: { type: "string", description: "期望呈交的输出物形式" },
+      isolateBranch: {
+        type: "boolean",
+        description: "为 true 且当前处于 Git 仓库差事中时，为该子弟检出独立 git worktree 分支（避免并行修改冲突）",
+      },
     },
     required: ["workerId", "goal"],
   },

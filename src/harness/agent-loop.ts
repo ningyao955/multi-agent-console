@@ -19,7 +19,7 @@ import { SessionEventLog } from "./event-log";
 import { callLlmTurn, type FetchLike, type LoopMessage } from "./llm-client";
 import { evaluatePermission, sanitizeArgsPreview } from "./permissions";
 import { executeBuiltinTool, resolveWithinWorkspace, toolSchemasForRole } from "./tools";
-import { ensureTaskWorkspace } from "./workspaces";
+import { prepareTaskWorkspace } from "./workspaces";
 
 export interface HarnessSecrets {
   keysByProvider: Record<string, string>;
@@ -203,11 +203,45 @@ export class HarnessRuntime {
     };
     this.turns.set(turnId, record);
 
-    const turnWorkspace = request.workspaceDir
-      ? resolveWithinWorkspace(this.workspaceRoot, request.workspaceDir)
-      : request.taskId
-        ? await ensureTaskWorkspace(this.dataDir, request.taskId)
-        : this.workspaceRoot;
+    let turnWorkspace = this.workspaceRoot;
+    let workspaceInfo: Awaited<ReturnType<typeof prepareTaskWorkspace>> | null = null;
+    if (request.workspaceDir) {
+      turnWorkspace = resolveWithinWorkspace(this.workspaceRoot, request.workspaceDir);
+    } else if (request.taskId) {
+      workspaceInfo = await prepareTaskWorkspace({
+        dataDir: this.dataDir,
+        taskId: request.taskId,
+        sourceWorkspaceRoot: this.workspaceRoot,
+      });
+      turnWorkspace = workspaceInfo.workspaceDir;
+    }
+
+    if (workspaceInfo) {
+      await this.eventLog.append(
+        {
+          id: `evt-${crypto.randomUUID()}`,
+          type: "item.started",
+          sessionId: request.sessionId,
+          turnId,
+          projectId: request.projectId,
+          agentId: request.agent.id,
+          taskId: request.taskId,
+          at: startedAt,
+          itemKind: "status",
+          status: "completed",
+          summary:
+            workspaceInfo.mode === "git_worktree" && workspaceInfo.branchName
+              ? `已检出独立分支工作区：${workspaceInfo.branchName}`
+              : `已分配独立隔离工作区：${workspaceInfo.workspaceDir}`,
+          payload: {
+            workspaceDir: workspaceInfo.workspaceDir,
+            workspaceMode: workspaceInfo.mode,
+            workspaceBranch: workspaceInfo.branchName,
+          },
+        },
+        ephemeralSecretList,
+      );
+    }
 
     await this.eventLog.append(
       {
@@ -907,6 +941,18 @@ export class HarnessRuntime {
       "完成标准：对照目标与边界自查，向宗主提交真实可核验的结果。",
     ].join("\n");
 
+    let workerWorkspace = params.workspaceRoot;
+    let workerWorkspaceBranch: string | undefined;
+    if (params.request.taskId && callArgs.isolateBranch === true) {
+      const subWs = await prepareTaskWorkspace({
+        dataDir: this.dataDir,
+        taskId: `${params.request.taskId}-${worker.id}`,
+        sourceWorkspaceRoot: this.workspaceRoot,
+      });
+      workerWorkspace = subWs.workspaceDir;
+      workerWorkspaceBranch = subWs.branchName;
+    }
+
     const workerSessionId = `sub-${params.toolCallId}`;
     const result = await this.runAgentLoop({
       record: params.record,
@@ -918,7 +964,7 @@ export class HarnessRuntime {
       userText: workerUserPrompt,
       history: [],
       permissionMode: effectiveWorkerMode,
-      workspaceRoot: params.workspaceRoot,
+      workspaceRoot: workerWorkspace,
       secrets: params.secrets,
       ephemeralSecretList,
       isSubTurn: true,
@@ -944,6 +990,7 @@ export class HarnessRuntime {
           reportsTo: lead.id,
           outcome: result.outcome,
           report: result.finalText,
+          ...(workerWorkspaceBranch ? { workspaceBranch: workerWorkspaceBranch } : {}),
         },
       },
       ephemeralSecretList,

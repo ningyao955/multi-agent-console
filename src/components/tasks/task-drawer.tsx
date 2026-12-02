@@ -165,6 +165,11 @@ export function TaskDrawer() {
               <p className="t-xs muted">依据规则：{task.authorizationEnvelope.policyVersion}</p>
               <p className="t-sm">为什么能做：{task.authorizationEnvelope.reason}</p>
               <p className="t-sm">做到哪一步：{task.authorizationEnvelope.maxStep}</p>
+              {task.workspaceBranch ? (
+                <p className="t-xs mono" data-testid="task-workspace-branch">
+                  隔离分支（{task.workspaceMode === "git_worktree" ? "git worktree" : "目录"}）：{task.workspaceBranch}
+                </p>
+              ) : null}
               {task.workspaceDir ? (
                 <p className="t-xs mono">独立工作区：{task.workspaceDir}</p>
               ) : null}

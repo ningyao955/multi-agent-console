@@ -857,6 +857,12 @@ export function SessionsView({ projectId }: { projectId: string }) {
                             <span className="t-xs muted">上限：{task.authorizationEnvelope.maxStep}</span>
                           </div>
                         ) : null}
+                        {task.workspaceBranch ? (
+                          <p className="t-xs muted mono">
+                            隔离分支：{task.workspaceBranch}
+                            {task.workspaceMode === "git_worktree" ? " (git worktree)" : ""}
+                          </p>
+                        ) : null}
                         {task.workspaceDir ? (
                           <p className="t-xs muted mono">工作目录：{task.workspaceDir}</p>
                         ) : null}
