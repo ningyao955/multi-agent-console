@@ -37,7 +37,7 @@ export function ProjectList() {
             const enabled = project.monitors.filter((monitor) => monitor.enabled).length;
             return (
               <li key={project.id}>
-                <Link href={`/projects/${project.id}`} className="team-card project-link">
+                <Link href={`/projects/${project.id}/sessions`} className="team-card project-link">
                   <strong className="truncate-1">{project.name}</strong>
                   <span className="t-md clamp-2">{project.goal}</span>
                   <span className="identity-seal">{LEAD} · {displayAgentName(lead?.name) || "未指定"}</span>

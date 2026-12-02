@@ -135,7 +135,7 @@ export function ProjectWizard() {
       },
     });
     resetWizardDraft();
-    router.push(`/projects/${projectId}`);
+    router.push(`/projects/${projectId}/sessions`);
   }
 
   if (!hydrated) {

@@ -673,3 +673,234 @@ test("Stage 4 UI renders structured question options, TaskDrawer authorization e
     dom.window.close();
   }
 });
+
+test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker roles and resolves inline approvals", async () => {
+  const dom = installDom("http://127.0.0.1:3000/projects/project-demo/sessions");
+  const resolved: { requestId: string; selectedOptionId?: string; answerText?: string }[] = [];
+  setProviderTransport(
+    async () =>
+      new Response(
+        JSON.stringify({
+          providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+            provider,
+            sharedAvailable: true,
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+  setHarnessClientOverride({
+    isLocalHost: () => true,
+    probe: async () => ({
+      ok: true,
+      service: "yishitang-harness",
+      version: "0.1.0",
+      workspaceRoot: "/tmp/ws",
+      dataDir: "/home/user/.yishitang",
+      activeTurns: 0,
+      pendingRequests: 1,
+    }),
+    fetchPending: async () => [
+      {
+        id: "auth-inline-1",
+        requestId: "req-inline-1",
+        turnId: "turn-inline-1",
+        projectId: demoProjectId,
+        agentId: "agent-coord",
+        sessionId: sessions[0]?.id ?? "sess-1",
+        toolName: "ask_user_question",
+        toolCallId: "tc-inline-1",
+        risk: "low",
+        actionType: "other",
+        title: "请拍板执行方式",
+        summary: "请拍板",
+        scope: "人机问答",
+        impact: "不修改文件",
+        argsPreview: { question: "选择发布方式" },
+        structuredQuestion: {
+          question: "选择发布方式",
+          options: [
+            { id: "opt-fast", label: "先出目录版" },
+            { id: "opt-zip", label: "打压缩包" },
+          ],
+        },
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    subscribeEvents: (_onEvent, onStatus) => {
+      onStatus?.("connected");
+      return () => {};
+    },
+    resolveRequest: async (requestId, body) => {
+      resolved.push({
+        requestId,
+        selectedOptionId: body.selectedOptionId,
+        answerText: body.answerText,
+      });
+      return true;
+    },
+    fetchExternalWatchdogStatus: async () => ({
+      status: {
+        active: true,
+        state: "healthy",
+        restartCount: 0,
+        lastIncident: null,
+      },
+      incidents: [],
+    }),
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider } = await import("../console-store");
+  const { SessionsView } = await import("../../components/sessions/sessions-view");
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <SessionsView projectId={demoProjectId} />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    assert.ok(dom.window.document.querySelector("[data-testid='roles-sidebar']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='chat-stage']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='role-item-lead']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='role-item-watchdog']"));
+    assert.match(
+      dom.window.document.querySelector("[data-testid='sidebar-engine-status']")?.textContent ?? "",
+      /healthy/,
+    );
+
+    const chatStageText = dom.window.document.querySelector("[data-testid='chat-stage']")?.textContent ?? "";
+    assert.equal(chatStageText.includes("三席解阻"), false, "chat pane should not show extra work thread pills");
+    assert.equal(chatStageText.includes("客户纪要范围"), false, "chat pane should not show extra work thread pills");
+    assert.equal(chatStageText.includes("数据源凭证"), false, "chat pane should not show extra work thread pills");
+    assert.equal(
+      dom.window.document.querySelector("[data-testid='inline-approval-auth-brief']"),
+      null,
+      "static fixture approvals should not clutter pure chat feed",
+    );
+
+    const optBtn = dom.window.document.querySelector("[data-testid='inline-question-option-opt-zip']");
+    assert.ok(optBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      optBtn.click();
+    });
+    assert.deepEqual(resolved, [
+      { requestId: "req-inline-1", selectedOptionId: "opt-zip", answerText: "打压缩包" },
+    ]);
+
+    const wdBtn = dom.window.document.querySelector("[data-testid='role-item-watchdog']");
+    assert.ok(wdBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      wdBtn.click();
+    });
+    assert.ok(dom.window.document.querySelector("[data-testid='chat-scan-monitors']"));
+
+    const workerBtn = dom.window.document.querySelector(
+      "[data-testid^='role-item-']:not([data-testid='role-item-lead']):not([data-testid='role-item-watchdog'])",
+    );
+    assert.ok(workerBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      workerBtn.click();
+    });
+    const delegateBtn = dom.window.document.querySelector("[data-testid='delegate-to-worker-btn']");
+    assert.ok(delegateBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      delegateBtn.click();
+    });
+
+    const leadInput = dom.window.document.querySelector("[data-testid='lead-chat-input']");
+    assert.ok(leadInput instanceof dom.window.HTMLTextAreaElement);
+    assert.match(leadInput.value, /请安排/);
+
+    // Right collapsible sidebar opens Work Progress Mind Map
+    assert.equal(dom.window.document.querySelector("[data-testid='progress-sidebar']"), null);
+    const progressToggle = dom.window.document.querySelector("[data-testid='toggle-progress-sidebar']");
+    assert.ok(progressToggle instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      progressToggle.click();
+    });
+    assert.ok(dom.window.document.querySelector("[data-testid='progress-sidebar']"));
+    const mindmap = dom.window.document.querySelector("[data-testid='progress-mindmap']");
+    assert.ok(mindmap);
+    assert.ok(mindmap.querySelector("svg.mm-edges path"), "mind map should render curved SVG edges");
+    assert.ok(mindmap.querySelector(`[data-testid='mindmap-node-root-${demoProjectId}']`));
+    assert.ok(mindmap.querySelector("[data-testid='mindmap-node-task-task-unblock']"));
+    assert.ok(mindmap.querySelector("[data-testid='mindmap-node-auth-auth-brief']"));
+
+    // Clicking a mind map node opens the inspector; collapsing hides child tasks
+    const taskNodeBtn = mindmap.querySelector("[data-testid='mindmap-node-task-task-unblock'] button.mm-node-btn");
+    assert.ok(taskNodeBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      taskNodeBtn.click();
+    });
+    assert.ok(dom.window.document.querySelector("[data-testid='mindmap-inspector']"));
+
+    const collapseBtn = dom.window.document.querySelector("[data-testid='mindmap-collapse-leaves']");
+    assert.ok(collapseBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      collapseBtn.click();
+    });
+    assert.equal(mindmap.querySelector("[data-testid='mindmap-node-task-task-unblock']"), null);
+
+    // Top-left back button appears on inner project routes and links to /projects, hidden on /projects hero
+    const { PathnameContext } = require("next/dist/shared/lib/hooks-client-context.shared-runtime");
+    const { ConsoleShell } = await import("../../components/shell/console-shell");
+    await React.act(async () => {
+      root.render(
+        <PathnameContext.Provider value={`/projects/${demoProjectId}/sessions`}>
+          <AppRouterContext.Provider value={router}>
+            <ConsoleProvider>
+              <ConsoleShell>
+                <div />
+              </ConsoleShell>
+            </ConsoleProvider>
+          </AppRouterContext.Provider>
+        </PathnameContext.Provider>,
+      );
+    });
+    const backBtn = dom.window.document.querySelector("[data-testid='header-back-btn']");
+    assert.ok(backBtn instanceof dom.window.HTMLAnchorElement);
+    assert.equal(backBtn.getAttribute("href"), "/projects");
+
+    await React.act(async () => {
+      root.render(
+        <PathnameContext.Provider value="/projects">
+          <AppRouterContext.Provider value={router}>
+            <ConsoleProvider>
+              <ConsoleShell>
+                <div />
+              </ConsoleShell>
+            </ConsoleProvider>
+          </AppRouterContext.Provider>
+        </PathnameContext.Provider>,
+      );
+    });
+    assert.equal(dom.window.document.querySelector("[data-testid='header-back-btn']"), null);
+
+    const { ProjectList } = await import("../../components/projects/project-list");
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <ProjectList />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+    const projectCardLink = dom.window.document.querySelector("a.project-link");
+    assert.ok(projectCardLink instanceof dom.window.HTMLAnchorElement);
+    assert.equal(projectCardLink.getAttribute("href"), `/projects/${demoProjectId}/sessions`);
+  } finally {
+    await React.act(async () => root.unmount());
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});

@@ -4,12 +4,15 @@ import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
 import { STATUS_LABEL } from "@/lib/domain";
 import type { AuthRequest, Project, Task } from "@/lib/domain";
 import { useConsole } from "@/lib/console-store";
 import {
   APPROVAL,
   APPROVAL_MODERN,
+  BACK_LABEL,
+  BACK_TO_PROJECTS,
   BRAND,
   BRAND_MODERN,
   CONNECTIONS,
@@ -126,7 +129,7 @@ function ProjectItems({
         </p>
       ) : (
         projects.map((project) => (
-          <Link key={project.id} href={`/projects/${project.id}`} className={itemClass} data-nav-item={project.id}>
+          <Link key={project.id} href={`/projects/${project.id}/sessions`} className={itemClass} data-nav-item={project.id}>
             <strong className="truncate-1">{project.name}</strong>
             <span className="clamp-2">{project.goal}</span>
           </Link>
@@ -565,6 +568,17 @@ function DynamicHeader() {
       <header className="header" id="header" ref={headerRef}>
         <div className="bar">
           <div className="logo-lockup">
+            {!hero ? (
+              <Link
+                href="/projects"
+                className="header-back-btn"
+                data-testid="header-back-btn"
+                aria-label={BACK_TO_PROJECTS}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                <span>{BACK_LABEL}</span>
+              </Link>
+            ) : null}
             <Logo />
             {projectId ? (
               hydrated && project ? (
