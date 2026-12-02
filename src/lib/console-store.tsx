@@ -37,21 +37,40 @@ import { fetchCredentialProbe, getProviderAdapter, rememberCredentials } from ".
 import { buildTaskRequest, taskSystemPrompt, taskUserContent } from "./providers/prompts";
 import {
   cancelHarnessTurn,
+  fetchHarnessKeyTails,
   fetchPendingHarnessRequests,
+  importLegacyToHarness,
+  loadHarnessState,
   pauseHarnessTurn,
   probeHarness,
   resumeHarnessTurn,
   resolveHarnessRequest,
+  saveHarnessState,
   startHarnessTurn,
   subscribeHarnessEvents,
 } from "./harness/client";
 import {
   resolveEffectivePermissionMode,
   type HarnessAgentSpec,
+  type HarnessKeyTailMap,
   type HarnessWorkerSpec,
+  type LegacyImportResult,
+  type StorageMeta,
 } from "./harness/protocol";
 import { tasksAwaitingInvoke } from "./project-machine";
-import { loadPersisted, savePersisted, type PersistedConsole } from "./persist";
+import {
+  clearAllUserKeys,
+  readAllUserKeySecrets,
+  userKeyCount,
+} from "./user-keys";
+import {
+  STORAGE_KEY,
+  coercePersisted,
+  loadPersisted,
+  savePersisted,
+  snapshotForStorage,
+  type PersistedConsole,
+} from "./persist";
 import { restoreConsole } from "./restore";
 import {
   applyProjectAction,
@@ -375,12 +394,46 @@ interface ConsoleContextValue {
   dispatch: (action: Action) => void;
   pendingCount: number;
   hydrated: boolean;
+  harnessDataDir: string | null;
+  storageMeta: StorageMeta | null;
+  legacyImportAvailable: boolean;
+  localKeyTails: HarnessKeyTailMap;
+  refreshKeyTails: () => Promise<void>;
+  importLegacyData: (clearBrowserAfter?: boolean) => Promise<LegacyImportResult | null>;
   sendLeadMessage: (projectId: string, sessionId: string, text: string) => Promise<void>;
   pauseTurn: (turnId: string) => Promise<void>;
   resumeTurn: (turnId: string) => Promise<void>;
   cancelTurn: (turnId: string) => Promise<void>;
   resolveAuth: (id: string, decision: Exclude<AuthState, "pending">, scope?: string) => Promise<void>;
   refreshHarness: () => Promise<void>;
+}
+
+function hasLegacyBrowserData(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(window.localStorage.getItem(STORAGE_KEY)) || userKeyCount() > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchHarnessSyncData() {
+  const probed = await probeHarness();
+  if (probed.status !== "connected") {
+    return { status: probed.status };
+  }
+  const [pending, remoteState, tails] = await Promise.all([
+    fetchPendingHarnessRequests(),
+    loadHarnessState(),
+    fetchHarnessKeyTails(),
+  ]);
+  return {
+    status: probed.status,
+    dataDir: probed.health?.dataDir,
+    pending,
+    remoteState,
+    tails,
+  };
 }
 
 const ConsoleContext = createContext<ConsoleContextValue | null>(null);
@@ -437,6 +490,10 @@ function projectWorkerSpecs(agents: Agent[], projectId: string, leadId: string):
 export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [phase, setPhase] = useState<ConsoleHydrationPhase>("boot");
+  const [harnessDataDir, setHarnessDataDir] = useState<string | null>(null);
+  const [storageMeta, setStorageMeta] = useState<StorageMeta | null>(null);
+  const [legacyImportAvailable, setLegacyImportAvailable] = useState(false);
+  const [localKeyTails, setLocalKeyTails] = useState<HarnessKeyTailMap>({});
   const projectsRef = useRef(state.projects);
   const stateRef = useRef(state);
   useEffect(() => {
@@ -451,16 +508,45 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     .map((project) => `${project.id}:${project.watchdog.checkInterval}`)
     .join("|");
 
-  const refreshHarness = useCallback(async () => {
-    const probed = await probeHarness();
-    dispatch({ type: "set-harness-status", status: probed.status });
-    if (probed.status === "connected") {
-      const pending = await fetchPendingHarnessRequests();
-      if (pending.length > 0) {
-        dispatch({ type: "sync-harness-pending", requests: pending });
-      }
-    }
+  const refreshKeyTails = useCallback(async () => {
+    const tails = await fetchHarnessKeyTails();
+    if (tails) setLocalKeyTails(tails);
   }, []);
+
+  const applyHarnessSyncResult = useCallback(
+    (sync: {
+      status: MachineState["harnessStatus"];
+      dataDir?: string;
+      pending?: Awaited<ReturnType<typeof fetchPendingHarnessRequests>>;
+      remoteState?: Awaited<ReturnType<typeof loadHarnessState>>;
+      tails?: HarnessKeyTailMap | null;
+    }) => {
+      if (sync.status) dispatch({ type: "set-harness-status", status: sync.status });
+      if (sync.status !== "connected") return;
+      if (sync.dataDir) setHarnessDataDir(sync.dataDir);
+      if (sync.pending && sync.pending.length > 0) {
+        dispatch({ type: "sync-harness-pending", requests: sync.pending });
+      }
+      if (sync.remoteState) {
+        if (sync.remoteState.dataDir) setHarnessDataDir(sync.remoteState.dataDir);
+        setStorageMeta(sync.remoteState.meta);
+        if (sync.remoteState.exists && sync.remoteState.state) {
+          const coerced = coercePersisted(sync.remoteState.state, initialState);
+          if (coerced) dispatch({ type: "hydrate", snapshot: coerced });
+        }
+        setLegacyImportAvailable(
+          hasLegacyBrowserData() && !sync.remoteState.meta?.importedLegacyAt,
+        );
+      }
+      if (sync.tails) setLocalKeyTails(sync.tails);
+    },
+    [],
+  );
+
+  const refreshHarness = useCallback(async () => {
+    const sync = await fetchHarnessSyncData();
+    applyHarnessSyncResult(sync);
+  }, [applyHarnessSyncResult]);
 
   useEffect(() => {
     let cancelled = false;
@@ -476,20 +562,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (probe.ok) rememberCredentials(probe.configured);
       dispatch({ type: "apply-credential-probe", probe });
     });
-    void probeHarness().then(async (probed) => {
+    void fetchHarnessSyncData().then((sync) => {
       if (cancelled) return;
-      dispatch({ type: "set-harness-status", status: probed.status });
-      if (probed.status === "connected") {
-        const pending = await fetchPendingHarnessRequests();
-        if (!cancelled && pending.length > 0) {
-          dispatch({ type: "sync-harness-pending", requests: pending });
-        }
-      }
+      applyHarnessSyncResult(sync);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyHarnessSyncResult]);
 
   useEffect(() => {
     if (state.harnessStatus !== "connected") return;
@@ -501,6 +581,12 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!mayPersistConsole(phase)) return;
+    if (state.harnessStatus === "connected") {
+      const timer = setTimeout(() => {
+        void saveHarnessState(snapshotForStorage(state));
+      }, 200);
+      return () => clearTimeout(timer);
+    }
     savePersisted(state);
   }, [state, phase]);
 
@@ -664,6 +750,38 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const importLegacyData = useCallback(
+    async (clearBrowserAfter = false): Promise<LegacyImportResult | null> => {
+      const legacySnapshot = loadPersisted(initialState);
+      const legacyKeys = readAllUserKeySecrets();
+      const result = await importLegacyToHarness({
+        snapshot: legacySnapshot,
+        keys: legacyKeys,
+      });
+      if (!result) return null;
+      if (legacySnapshot) {
+        dispatch({ type: "hydrate", snapshot: legacySnapshot });
+      }
+      setStorageMeta((prev) => ({
+        schemaVersion: 1,
+        ...(prev?.lastSavedAt ? { lastSavedAt: prev.lastSavedAt } : {}),
+        importedLegacyAt: result.importedAt,
+      }));
+      setLegacyImportAvailable(false);
+      await refreshKeyTails();
+      if (clearBrowserAfter && typeof window !== "undefined") {
+        try {
+          window.localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          // Ignore storage lock
+        }
+        clearAllUserKeys();
+      }
+      return result;
+    },
+    [refreshKeyTails],
+  );
+
   const hydrated = phase === "hydrated";
   const value = useMemo(
     () => ({
@@ -671,6 +789,12 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       dispatch,
       pendingCount,
       hydrated,
+      harnessDataDir,
+      storageMeta,
+      legacyImportAvailable,
+      localKeyTails,
+      refreshKeyTails,
+      importLegacyData,
       sendLeadMessage,
       pauseTurn,
       resumeTurn,
@@ -682,6 +806,12 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       state,
       pendingCount,
       hydrated,
+      harnessDataDir,
+      storageMeta,
+      legacyImportAvailable,
+      localKeyTails,
+      refreshKeyTails,
+      importLegacyData,
       sendLeadMessage,
       pauseTurn,
       resumeTurn,

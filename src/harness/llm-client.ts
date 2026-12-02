@@ -1,4 +1,4 @@
-import type { ErrorCode } from "@/lib/domain/project";
+import type { CheckError, ErrorCode } from "@/lib/domain/project";
 import type { ToolName } from "@/lib/harness/protocol";
 import { errorMessage } from "@/lib/providers/errors";
 import { classifyUserKey, isOfficialProvider, officialBaseURL, OFFICIAL_TARGETS } from "@/lib/providers/official";
@@ -357,4 +357,145 @@ export async function callLlmTurn(
     }
   }
   return { ok: true, text, toolCalls, usage };
+}
+
+export interface HarnessCheckResult {
+  availability: "ok" | "missing_key" | "unverified";
+  checkError: CheckError | null;
+  latencyMs: number;
+}
+
+export async function checkModelWithKey(
+  provider: string,
+  modelId: string,
+  apiKey: string | null,
+  options?: {
+    fetchImpl?: FetchLike;
+    env?: Record<string, string | undefined>;
+    signal?: AbortSignal;
+  },
+): Promise<HarnessCheckResult> {
+  const started = Date.now();
+  if (!isOfficialProvider(provider)) {
+    return {
+      availability: "unverified",
+      checkError: { code: "bad_base_url", httpStatus: null, message: errorMessage("bad_base_url") },
+      latencyMs: Date.now() - started,
+    };
+  }
+  const keyState = classifyUserKey(apiKey);
+  if (keyState === "absent") {
+    return {
+      availability: "missing_key",
+      checkError: { code: "no_key", httpStatus: null, message: errorMessage("no_key") },
+      latencyMs: Date.now() - started,
+    };
+  }
+  if (keyState === "invalid" || !apiKey) {
+    return {
+      availability: "missing_key",
+      checkError: { code: "bad_key_format", httpStatus: 400, message: errorMessage("bad_key_format") },
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  const target = OFFICIAL_TARGETS[provider];
+  const baseURL = officialBaseURL(provider, options?.env ?? process.env);
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const headers: Record<string, string> =
+    target.kind === "anthropic"
+      ? {
+          "content-type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        }
+      : {
+          "content-type": "application/json",
+          authorization: `Bearer ${apiKey}`,
+        };
+
+  const encoded = modelId.trim().split("/").map(encodeURIComponent).join("/");
+  const url =
+    target.kind === "anthropic" ? `${baseURL}/v1/models/${encoded}` : `${baseURL}/models`;
+
+  const timeout = AbortSignal.timeout(10_000);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  timeout.addEventListener("abort", abort, { once: true });
+  options?.signal?.addEventListener("abort", abort, { once: true });
+
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers,
+      redirect: "error",
+      signal: controller.signal,
+    });
+  } catch (error) {
+    const code = classifyThrown(error);
+    return {
+      availability: code === "auth_failed" ? "missing_key" : "unverified",
+      checkError: {
+        code,
+        httpStatus: null,
+        message: errorMessage(code, null),
+      },
+      latencyMs: Date.now() - started,
+    };
+  } finally {
+    timeout.removeEventListener("abort", abort);
+    options?.signal?.removeEventListener("abort", abort);
+  }
+
+  const latencyMs = Date.now() - started;
+  if (response.status !== 200) {
+    const code = classifyStatus(response.status);
+    return {
+      availability: code === "auth_failed" ? "missing_key" : "unverified",
+      checkError: {
+        code,
+        httpStatus: response.status,
+        retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
+        message: errorMessage(code, response.status),
+      },
+      latencyMs,
+    };
+  }
+
+  if (target.kind === "anthropic") {
+    return { availability: "ok", checkError: null, latencyMs };
+  }
+
+  try {
+    const parsed = JSON.parse(await response.text()) as { data?: unknown };
+    if (!Array.isArray(parsed.data)) {
+      return {
+        availability: "unverified",
+        checkError: { code: "bad_base_url", httpStatus: response.status, message: errorMessage("bad_base_url", response.status) },
+        latencyMs,
+      };
+    }
+    const found = parsed.data.some(
+      (item) => item && typeof item === "object" && (item as { id?: unknown }).id === modelId.trim(),
+    );
+    if (!found) {
+      return {
+        availability: "unverified",
+        checkError: {
+          code: "model_not_found",
+          httpStatus: response.status,
+          message: errorMessage("model_not_found", response.status),
+        },
+        latencyMs,
+      };
+    }
+    return { availability: "ok", checkError: null, latencyMs };
+  } catch {
+    return {
+      availability: "unverified",
+      checkError: { code: "bad_base_url", httpStatus: response.status, message: errorMessage("bad_base_url", response.status) },
+      latencyMs,
+    };
+  }
 }

@@ -4,13 +4,17 @@ import {
   DEFAULT_HARNESS_URL,
   type HarnessEvent,
   type HarnessHealth,
+  type HarnessKeyTailMap,
+  type HarnessStateResponse,
   type HarnessStatus,
   type HarnessTurnSummary,
+  type LegacyImportResult,
   type PendingApprovalItem,
   type ResolveRequestBody,
   type StartTurnRequest,
   type StartTurnResponse,
 } from "./protocol";
+import type { PersistedConsole } from "@/lib/persist";
 
 export interface HarnessClientTransport {
   isLocalHost?: () => boolean;
@@ -25,6 +29,16 @@ export interface HarnessClientTransport {
     onEvent: (event: HarnessEvent) => void,
     onStatusChange?: (status: HarnessStatus) => void,
   ) => () => void;
+  loadState?: () => Promise<HarnessStateResponse | null>;
+  saveState?: (snapshot: PersistedConsole) => Promise<boolean>;
+  fetchKeyTails?: () => Promise<HarnessKeyTailMap | null>;
+  saveKey?: (provider: string, secret: string) => Promise<{ present: boolean; tail: string | null } | null>;
+  deleteKey?: (provider: string) => Promise<boolean>;
+  clearKeys?: () => Promise<boolean>;
+  importLegacy?: (payload: {
+    snapshot?: PersistedConsole | null;
+    keys?: Record<string, string>;
+  }) => Promise<LegacyImportResult | null>;
 }
 
 let clientOverride: HarnessClientTransport | null = null;
@@ -231,4 +245,117 @@ export function subscribeHarnessEvents(
   return () => {
     es.close();
   };
+}
+
+export async function loadHarnessState(): Promise<HarnessStateResponse | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.loadState) return clientOverride.loadState();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/storage/state`, { method: "GET" });
+    if (!response.ok) return null;
+    return (await response.json()) as HarnessStateResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveHarnessState(snapshot: PersistedConsole): Promise<boolean> {
+  if (!isLocalHost()) return false;
+  if (clientOverride?.saveState) return clientOverride.saveState(snapshot);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/storage/state`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(snapshot),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchHarnessKeyTails(): Promise<HarnessKeyTailMap | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchKeyTails) return clientOverride.fetchKeyTails();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/storage/keys`, { method: "GET" });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { keys?: HarnessKeyTailMap };
+    return body.keys ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveHarnessKey(
+  provider: string,
+  secret: string,
+): Promise<{ present: boolean; tail: string | null } | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.saveKey) return clientOverride.saveKey(provider, secret);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/storage/keys/${encodeURIComponent(provider)}`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Console-Key": secret.trim(),
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    if (!response.ok) return null;
+    return (await response.json()) as { present: boolean; tail: string | null };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteHarnessKey(provider: string): Promise<boolean> {
+  if (!isLocalHost()) return false;
+  if (clientOverride?.deleteKey) return clientOverride.deleteKey(provider);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/storage/keys/${encodeURIComponent(provider)}`,
+      { method: "DELETE" },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearHarnessKeys(): Promise<boolean> {
+  if (!isLocalHost()) return false;
+  if (clientOverride?.clearKeys) return clientOverride.clearKeys();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/storage/keys`, { method: "DELETE" });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function importLegacyToHarness(payload: {
+  snapshot?: PersistedConsole | null;
+  keys?: Record<string, string>;
+}): Promise<LegacyImportResult | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.importLegacy) return clientOverride.importLegacy(payload);
+  try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (payload.keys && Object.keys(payload.keys).length > 0) {
+      headers["X-Console-Keys-Map"] = encodeKeysMapBase64(payload.keys);
+    }
+    const response = await fetch(`${harnessBaseUrl()}/storage/import-legacy`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ snapshot: payload.snapshot ?? null }),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as LegacyImportResult;
+  } catch {
+    return null;
+  }
 }

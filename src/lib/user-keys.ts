@@ -109,3 +109,12 @@ export function userKeyToken(provider: string): string {
 export function userKeyCount(): number {
   return Object.keys(readAll(memory())).length;
 }
+
+export function readAllUserKeySecrets(): Record<string, string> {
+  const all = readAll(memory());
+  const out: Record<string, string> = {};
+  for (const [provider, record] of Object.entries(all)) {
+    if (record?.secret) out[provider] = record.secret;
+  }
+  return out;
+}
