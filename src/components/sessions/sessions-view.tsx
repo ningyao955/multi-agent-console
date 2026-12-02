@@ -5,12 +5,15 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Bot,
+  ChevronLeft,
   ChevronRight,
   Crown,
   FileText,
   GitBranch,
+  GitFork,
   Globe,
-  PanelRight,
+  Maximize2,
+  Minimize2,
   Send,
   Shield,
   Sparkles,
@@ -22,7 +25,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { RoleChip } from "@/components/console/role-chip";
 import { StatusChip } from "@/components/console/status-chip";
 import { DataPlaceholder } from "@/components/console/data-placeholder";
-import { showUnreadDot } from "@/lib/console-ready";
+import { ProgressMindMap, type MindRoleRef } from "@/components/sessions/progress-mindmap";
 import { useConsole } from "@/lib/console-store";
 import {
   PERMISSION_MODES,
@@ -46,7 +49,6 @@ import {
   AUTH_ENVELOPE_TITLE,
   CANCEL_TURN,
   CHANGE_SCOPE,
-  CONTEXT,
   DELEGATE_VIA_LEAD,
   DESKTOP_REQUIRED,
   HARNESS_DESKTOP_HINT,
@@ -60,6 +62,8 @@ import {
   PERMISSION_MODE_HINT,
   PERMISSION_MODE_LABEL,
   PERMISSION_MODE_TITLE,
+  PROGRESS_MINDMAP_TITLE,
+  PROGRESS_SIDEBAR_TITLE,
   RESUME_TURN,
   RISK,
   ROLES_SIDEBAR_TITLE,
@@ -68,18 +72,16 @@ import {
   SCAN_ONCE,
   SEND_MESSAGE,
   STRUCTURED_QUESTION_HINT,
-  TRACE,
   WATCHDOG,
   WATCHDOG_DUTY,
   WORKER,
   WORKER_DIRECT_HINT,
-  WORKSPACE_DRAWER_LABEL,
   displayAgentName,
 } from "@/lib/ui-terms";
 import { useMinWidth } from "@/lib/use-min-width";
 
-type RoleSelection = { kind: "lead" } | { kind: "watchdog" } | { kind: "worker"; agentId: string };
-type MobilePane = "roles" | "chat";
+type RoleSelection = MindRoleRef;
+type MobilePane = "roles" | "chat" | "progress";
 
 async function loadWatchdogStatus(): Promise<ExternalWatchdogStatus | null> {
   const data = await fetchExternalWatchdogStatus();
@@ -128,7 +130,8 @@ export function SessionsView({ projectId }: { projectId: string }) {
   const wide = useMinWidth(900);
   const [selectedRole, setSelectedRole] = useState<RoleSelection>({ kind: "lead" });
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [progressWide, setProgressWide] = useState(false);
   const [draft, setDraft] = useState("");
   const [watchdogDraft, setWatchdogDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
@@ -145,19 +148,18 @@ export function SessionsView({ projectId }: { projectId: string }) {
     .filter((agent): agent is Agent => agent !== undefined);
 
   const sessions = state.sessions.filter((item) => item.projectId === projectId);
-  const session =
-    sessions.find((item) => item.id === state.selectedSessionId) ?? sessions[0] ?? null;
+  const session = sessions.find((item) => item.channel === "lead") ?? sessions[0] ?? null;
   const threadMessages = state.messages.filter((item) => item.sessionId === session?.id);
-  const selectedMessage =
-    threadMessages.find((item) => item.id === state.selectedMessageId) ?? null;
 
   const projectTasks = state.tasks.filter((item) => item.projectId === projectId);
-  const pendingAuths = state.auths.filter(
-    (item) => item.projectId === projectId && item.state === "pending",
+  const doneTaskCount = projectTasks.filter((task) => task.status === "done").length;
+  const projectAuths = state.auths.filter((item) => item.projectId === projectId);
+  const pendingAuths = projectAuths.filter((item) => item.state === "pending");
+  const chatPendingAuths = pendingAuths.filter((auth) =>
+    Boolean(auth.harnessRequestId || auth.structuredQuestion || (session && auth.sessionId === session.id)),
   );
   const projectAlerts = state.alerts.filter((item) => item.projectId === projectId);
   const unreadAlerts = projectAlerts.filter((item) => !item.acknowledged);
-  const projectTraces = state.traces.filter((item) => item.projectId === projectId);
   const watchdogMsgs = state.watchdogMessages.filter((item) => item.projectId === projectId);
 
   const harnessStatus = state.harnessStatus ?? "offline";
@@ -181,7 +183,10 @@ export function SessionsView({ projectId }: { projectId: string }) {
   const effectiveRole: RoleSelection =
     selectedRole.kind === "worker" && !activeWorker ? { kind: "lead" } : selectedRole;
 
-  const sessionEvents = (state.harnessEvents ?? []).filter(
+  const projectHarnessEvents = (state.harnessEvents ?? []).filter(
+    (event) => event.projectId === projectId,
+  );
+  const sessionEvents = projectHarnessEvents.filter(
     (event): event is Extract<HarnessEvent, { type: "item.started" }> =>
       event.sessionId === session?.id &&
       event.type === "item.started" &&
@@ -286,17 +291,19 @@ export function SessionsView({ projectId }: { projectId: string }) {
     ? projectTasks.filter((task) => task.agentId === activeWorker.id)
     : [];
   const workerEvents = activeWorker
-    ? (state.harnessEvents ?? []).filter(
+    ? projectHarnessEvents.filter(
         (event): event is Extract<HarnessEvent, { type: "item.started" }> =>
-          event.projectId === projectId &&
-          event.agentId === activeWorker.id &&
-          event.type === "item.started",
+          event.agentId === activeWorker.id && event.type === "item.started",
       )
     : [];
 
   return (
-    <div className="grok-workspace">
-      <h1 className="sr-only">议事 · 左职位右聊天</h1>
+    <div
+      className="grok-workspace"
+      data-progress-open={progressOpen ? "true" : "false"}
+      data-progress-wide={progressOpen && progressWide ? "true" : "false"}
+    >
+      <h1 className="sr-only">议事 · 左职位中聊天右进度导图</h1>
       <div className="grok-mobile-switch" role="group" aria-label="工作台视图切换">
         <button
           type="button"
@@ -313,6 +320,17 @@ export function SessionsView({ projectId }: { projectId: string }) {
           onClick={() => setMobilePane("chat")}
         >
           聊天
+        </button>
+        <button
+          type="button"
+          className="filter-chip"
+          aria-pressed={mobilePane === "progress"}
+          onClick={() => {
+            setProgressOpen(true);
+            setMobilePane("progress");
+          }}
+        >
+          {PROGRESS_SIDEBAR_TITLE}
         </button>
       </div>
 
@@ -522,7 +540,12 @@ export function SessionsView({ projectId }: { projectId: string }) {
         </footer>
       </aside>
 
-      <section className="grok-chat-stage" data-testid="chat-stage" aria-label="聊天">
+      <section
+        className="grok-chat-stage"
+        data-testid="chat-stage"
+        hidden={!wide && mobilePane !== "chat"}
+        aria-label="聊天"
+      >
         <header className="grok-chat-head">
           <div className="grok-chat-head-id">
             {effectiveRole.kind === "lead" ? (
@@ -534,7 +557,6 @@ export function SessionsView({ projectId }: { projectId: string }) {
                   <div className="grok-head-title-row">
                     <strong>{displayAgentName(lead?.name) || LEAD}</strong>
                     <span className="grok-role-tag">{LEAD}</span>
-                    {session ? <span className="t-xs muted truncate-1">· {session.title}</span> : null}
                   </div>
                   <p className="t-xs muted truncate-1">{modelLabel(lead?.model)}</p>
                 </div>
@@ -678,38 +700,8 @@ export function SessionsView({ projectId }: { projectId: string }) {
                 ))}
               </select>
             ) : null}
-
-            <Button
-              type="button"
-              variant="outline"
-              data-testid="toggle-workspace-drawer"
-              aria-expanded={drawerOpen}
-              onClick={() => setDrawerOpen((open) => !open)}
-            >
-              <PanelRight size={14} aria-hidden="true" />
-              <span>{WORKSPACE_DRAWER_LABEL}</span>
-            </Button>
           </div>
         </header>
-
-        {effectiveRole.kind === "lead" && sessions.length > 1 ? (
-          <div className="grok-thread-strip" aria-label="切换议题">
-            {sessions.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="filter-chip"
-                aria-pressed={item.id === session?.id}
-                onClick={() => dispatch({ type: "select-session", id: item.id })}
-              >
-                {showUnreadDot(hydrated, item.unread) ? (
-                  <span className="unread-dot" aria-label="未读" />
-                ) : null}
-                <span className="truncate-1">{item.title}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
 
         <div className="grok-chat-feed">
           <div className="grok-chat-feed-inner">
@@ -721,7 +713,7 @@ export function SessionsView({ projectId }: { projectId: string }) {
                       <div className="grok-welcome">
                         <h2 className="t-xl">向{displayAgentName(lead?.name) || LEAD}下达所求</h2>
                         <p className="t-sm muted">
-                          宗主负责拆解任务、调度子弟与工具执行；写文件或执行命令会在此直接弹出批阅卡。
+                          直接在这里发话即可；宗主会自动拆解任务、调度子弟，右侧可随时展开工作进度思维导图。
                         </p>
                       </div>
                     ) : (
@@ -729,12 +721,7 @@ export function SessionsView({ projectId }: { projectId: string }) {
                         <MessageBubble
                           key={item.id}
                           message={item}
-                          selected={item.id === selectedMessage?.id}
                           projectId={projectId}
-                          onSelect={() => {
-                            dispatch({ type: "select-message", id: item.id });
-                            setDrawerOpen(true);
-                          }}
                         />
                       ))
                     )}
@@ -764,10 +751,10 @@ export function SessionsView({ projectId }: { projectId: string }) {
                       </div>
                     ) : null}
 
-                    {pendingAuths.length > 0 ? (
+                    {chatPendingAuths.length > 0 ? (
                       <div className="grok-inline-approvals" data-testid="inline-approvals-stack">
-                        <p className="t-xs muted">{INLINE_APPROVALS_TITLE}（{pendingAuths.length}）</p>
-                        {pendingAuths.map((auth) => (
+                        <p className="t-xs muted">{INLINE_APPROVALS_TITLE}（{chatPendingAuths.length}）</p>
+                        {chatPendingAuths.map((auth) => (
                           <InlineApprovalCard
                             key={auth.id}
                             auth={auth}
@@ -1013,34 +1000,90 @@ export function SessionsView({ projectId }: { projectId: string }) {
         </div>
       </section>
 
-      {drawerOpen ? (
-        <aside className="grok-drawer" data-testid="workspace-drawer" aria-label={WORKSPACE_DRAWER_LABEL}>
-          <div className="grok-drawer-head">
-            <h2 className="t-md">{WORKSPACE_DRAWER_LABEL}</h2>
-            <Button type="button" variant="outline" onClick={() => setDrawerOpen(false)}>
-              关闭
-            </Button>
-          </div>
-          <div className="grok-drawer-body">
-            <ContextPane projectId={projectId} />
-            <div className="context-block">
-              <div className="t-sm muted">{TRACE}</div>
-              {projectTraces.length === 0 ? (
-                <p className="t-xs muted">暂无行迹记录</p>
-              ) : (
-                <ul className="trace-list">
-                  {[...projectTraces].slice(-6).reverse().map((trace) => (
-                    <li key={trace.id}>
-                      <span className="t-xs muted tabular">{formatStamp(trace.at)}</span>{" "}
-                      <span className="t-xs">{trace.summary}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
+      {!progressOpen ? (
+        <aside
+          className="grok-progress-rail"
+          hidden={!wide}
+          aria-label={PROGRESS_SIDEBAR_TITLE}
+        >
+          <button
+            type="button"
+            className="grok-progress-trigger"
+            data-testid="toggle-progress-sidebar"
+            aria-expanded="false"
+            aria-label={`展开${PROGRESS_MINDMAP_TITLE}`}
+            title={`点击展开${PROGRESS_MINDMAP_TITLE}`}
+            onClick={() => setProgressOpen(true)}
+          >
+            <ChevronLeft size={14} aria-hidden="true" />
+            <GitFork size={15} aria-hidden="true" />
+            <span className="grok-progress-vertical">{PROGRESS_SIDEBAR_TITLE}</span>
+            <span className="grok-count-pill tabular" title="已办结 / 总差事">
+              {doneTaskCount}/{projectTasks.length}
+            </span>
+          </button>
         </aside>
-      ) : null}
+      ) : (
+        <aside
+          className="grok-progress-sidebar"
+          data-testid="progress-sidebar"
+          hidden={!wide && mobilePane !== "progress"}
+          aria-label={PROGRESS_MINDMAP_TITLE}
+        >
+          <header className="grok-progress-head">
+            <div className="grok-progress-title">
+              <GitFork size={15} aria-hidden="true" />
+              <h2 className="t-md">{PROGRESS_MINDMAP_TITLE}</h2>
+            </div>
+            <div className="inline-actions">
+              {wide ? (
+                <button
+                  type="button"
+                  className="mm-icon-btn"
+                  data-testid="progress-width-toggle"
+                  aria-label={progressWide ? "恢复标准宽度" : "加宽思维导图"}
+                  title={progressWide ? "恢复标准宽度" : "加宽思维导图"}
+                  onClick={() => setProgressWide((prev) => !prev)}
+                >
+                  {progressWide ? (
+                    <Minimize2 size={14} aria-hidden="true" />
+                  ) : (
+                    <Maximize2 size={14} aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="toggle-progress-sidebar"
+                aria-expanded="true"
+                onClick={() => {
+                  setProgressOpen(false);
+                  if (!wide) setMobilePane("chat");
+                }}
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+                <span>收起</span>
+              </Button>
+            </div>
+          </header>
+
+          <ProgressMindMap
+            projectId={projectId}
+            project={project}
+            lead={lead}
+            watchdog={watchdog}
+            workers={workers}
+            tasks={projectTasks}
+            auths={projectAuths}
+            alerts={projectAlerts}
+            harnessEvents={projectHarnessEvents}
+            onSelectRole={(role) => selectRole(role)}
+            onSelectTask={(taskId) => dispatch({ type: "select-task", id: taskId })}
+            onAcknowledgeAlert={(alertId) => dispatch({ type: "acknowledge-alert", id: alertId })}
+          />
+        </aside>
+      )}
     </div>
   );
 }
@@ -1158,14 +1201,10 @@ function InlineApprovalCard({
 
 function MessageBubble({
   message,
-  selected,
   projectId,
-  onSelect,
 }: {
   message: SessionMessage;
-  selected: boolean;
   projectId: string;
-  onSelect: () => void;
 }) {
   const { dispatch } = useConsole();
   const taskLink = message.kind === "note" ? message.source?.taskId : undefined;
@@ -1174,9 +1213,7 @@ function MessageBubble({
   return (
     <article
       id={message.id}
-      className={`grok-bubble ${isUser ? "is-user" : "is-agent"}${selected ? " is-selected" : ""}`}
-      aria-current={selected ? "true" : undefined}
-      onClick={onSelect}
+      className={`grok-bubble ${isUser ? "is-user" : "is-agent"}`}
     >
       <div className="grok-bubble-head">
         <RoleChip role={message.role} />
@@ -1220,10 +1257,7 @@ function MessageBubble({
             <Link
               href={`/projects/${projectId}/tasks`}
               className="t-xs"
-              onClick={(event) => {
-                event.stopPropagation();
-                dispatch({ type: "select-task", id: taskLink });
-              }}
+              onClick={() => dispatch({ type: "select-task", id: taskLink })}
             >
               打开差事详情
             </Link>
@@ -1231,67 +1265,5 @@ function MessageBubble({
         </>
       )}
     </article>
-  );
-}
-
-function ContextPane({ projectId }: { projectId: string }) {
-  const { state } = useConsole();
-  const message = state.messages.find((item) => item.id === state.selectedMessageId);
-  if (!message) {
-    return <p className="t-sm muted">点击聊天中的一条消息，在此查看{CONTEXT}。</p>;
-  }
-  const session = state.sessions.find((item) => item.id === message.sessionId);
-  const task = state.tasks.find((item) => item.id === session?.taskId);
-  const related = state.auths.filter((item) => item.taskId === task?.id);
-  const agent = state.agents.find((item) => item.id === task?.agentId);
-
-  return (
-    <div>
-      <div className="context-block">
-        <div className="t-xs muted">当前差事</div>
-        <div className="t-sm">
-          {task ? (
-            <>
-              <div>{task.goal}</div>
-              <div style={{ marginTop: 6 }}>
-                <StatusChip status={task.status} />
-              </div>
-              {task.workspaceDir ? (
-                <div className="t-xs muted mono" style={{ marginTop: 6 }}>
-                  {task.workspaceDir}
-                </div>
-              ) : null}
-            </>
-          ) : (
-            "这条消息尚未关联差事"
-          )}
-        </div>
-      </div>
-      <div className="context-block">
-        <div className="t-xs muted">相关批阅</div>
-        <div className="t-sm">
-          {related.length === 0 ? (
-            "无待批阅请求"
-          ) : (
-            <div className="context-links">
-              {related.map((item) => (
-                <Link key={item.id} href={`/projects/${projectId}/approvals?focus=${item.id}`}>
-                  {item.title}
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-      <div className="context-block">
-        <div className="t-xs muted">承办门人</div>
-        <div className="t-sm">
-          <div>{displayAgentName(agent?.name ?? message.authorName)}</div>
-          <div style={{ marginTop: 6 }}>
-            <RoleChip role={message.role} />
-          </div>
-        </div>
-      </div>
-    </div>
   );
 }

@@ -776,6 +776,16 @@ test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker rol
       /healthy/,
     );
 
+    const chatStageText = dom.window.document.querySelector("[data-testid='chat-stage']")?.textContent ?? "";
+    assert.equal(chatStageText.includes("三席解阻"), false, "chat pane should not show extra work thread pills");
+    assert.equal(chatStageText.includes("客户纪要范围"), false, "chat pane should not show extra work thread pills");
+    assert.equal(chatStageText.includes("数据源凭证"), false, "chat pane should not show extra work thread pills");
+    assert.equal(
+      dom.window.document.querySelector("[data-testid='inline-approval-auth-brief']"),
+      null,
+      "static fixture approvals should not clutter pure chat feed",
+    );
+
     const optBtn = dom.window.document.querySelector("[data-testid='inline-question-option-opt-zip']");
     assert.ok(optBtn instanceof dom.window.HTMLButtonElement);
     await React.act(async () => {
@@ -809,12 +819,70 @@ test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker rol
     assert.ok(leadInput instanceof dom.window.HTMLTextAreaElement);
     assert.match(leadInput.value, /请安排/);
 
-    const drawerBtn = dom.window.document.querySelector("[data-testid='toggle-workspace-drawer']");
-    assert.ok(drawerBtn instanceof dom.window.HTMLButtonElement);
+    // Right collapsible sidebar opens Work Progress Mind Map
+    assert.equal(dom.window.document.querySelector("[data-testid='progress-sidebar']"), null);
+    const progressToggle = dom.window.document.querySelector("[data-testid='toggle-progress-sidebar']");
+    assert.ok(progressToggle instanceof dom.window.HTMLButtonElement);
     await React.act(async () => {
-      drawerBtn.click();
+      progressToggle.click();
     });
-    assert.ok(dom.window.document.querySelector("[data-testid='workspace-drawer']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='progress-sidebar']"));
+    const mindmap = dom.window.document.querySelector("[data-testid='progress-mindmap']");
+    assert.ok(mindmap);
+    assert.ok(mindmap.querySelector("svg.mm-edges path"), "mind map should render curved SVG edges");
+    assert.ok(mindmap.querySelector(`[data-testid='mindmap-node-root-${demoProjectId}']`));
+    assert.ok(mindmap.querySelector("[data-testid='mindmap-node-task-task-unblock']"));
+    assert.ok(mindmap.querySelector("[data-testid='mindmap-node-auth-auth-brief']"));
+
+    // Clicking a mind map node opens the inspector; collapsing hides child tasks
+    const taskNodeBtn = mindmap.querySelector("[data-testid='mindmap-node-task-task-unblock'] button.mm-node-btn");
+    assert.ok(taskNodeBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      taskNodeBtn.click();
+    });
+    assert.ok(dom.window.document.querySelector("[data-testid='mindmap-inspector']"));
+
+    const collapseBtn = dom.window.document.querySelector("[data-testid='mindmap-collapse-leaves']");
+    assert.ok(collapseBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      collapseBtn.click();
+    });
+    assert.equal(mindmap.querySelector("[data-testid='mindmap-node-task-task-unblock']"), null);
+
+    // Top-left back button appears on inner project routes and links to /projects, hidden on /projects hero
+    const { PathnameContext } = require("next/dist/shared/lib/hooks-client-context.shared-runtime");
+    const { ConsoleShell } = await import("../../components/shell/console-shell");
+    await React.act(async () => {
+      root.render(
+        <PathnameContext.Provider value={`/projects/${demoProjectId}/sessions`}>
+          <AppRouterContext.Provider value={router}>
+            <ConsoleProvider>
+              <ConsoleShell>
+                <div />
+              </ConsoleShell>
+            </ConsoleProvider>
+          </AppRouterContext.Provider>
+        </PathnameContext.Provider>,
+      );
+    });
+    const backBtn = dom.window.document.querySelector("[data-testid='header-back-btn']");
+    assert.ok(backBtn instanceof dom.window.HTMLAnchorElement);
+    assert.equal(backBtn.getAttribute("href"), "/projects");
+
+    await React.act(async () => {
+      root.render(
+        <PathnameContext.Provider value="/projects">
+          <AppRouterContext.Provider value={router}>
+            <ConsoleProvider>
+              <ConsoleShell>
+                <div />
+              </ConsoleShell>
+            </ConsoleProvider>
+          </AppRouterContext.Provider>
+        </PathnameContext.Provider>,
+      );
+    });
+    assert.equal(dom.window.document.querySelector("[data-testid='header-back-btn']"), null);
 
     const { ProjectList } = await import("../../components/projects/project-list");
     await React.act(async () => {
