@@ -47,7 +47,6 @@ export function ModelPicker({
   const [customProvider, setCustomProvider] = useState("openai");
   const [checking, setChecking] = useState(false);
   const catalog = listCatalog();
-  const cli = catalog.filter((item) => item.channel === "cli");
   const api = catalog.filter((item) => item.channel === "api_key");
   const selectedKey = `${model.channel}:${model.provider}:${model.modelId}`;
 
@@ -99,7 +98,6 @@ export function ModelPicker({
     <div className="model-block">
       <fieldset className="field-set" id={listId}>
         <legend className="field-legend">模型</legend>
-        <ModelGroup title="本机 CLI" items={cli} name={name} selectedKey={selectedKey} onChoose={choose} />
         <ModelGroup title="API Key" items={api} name={name} selectedKey={selectedKey} onChoose={choose} />
         <div className="field">
           <label htmlFor={customId}>手填模型 ID</label>

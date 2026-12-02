@@ -11,6 +11,7 @@ function installDom() {
   });
   Object.assign(globalThis, {
     window: dom.window,
+    self: dom.window,
     document: dom.window.document,
     HTMLElement: dom.window.HTMLElement,
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -187,8 +188,30 @@ test("a failed model switch keeps the old model on the card", async () => {
   }
 });
 
-test("clicking the card recheck after a missing_cli drill does not restore the bot", async () => {
+test("clicking the card recheck after an api_key drop drill does not restore the bot without key", async () => {
   const dom = installDom();
+  setProviderTransport(async (path) => {
+    if (String(path).includes("credentials")) {
+      return new Response(
+        JSON.stringify({
+          providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+            provider,
+            sharedAvailable: false,
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        availability: "missing_key",
+        checkError: { code: "no_key", message: "在通联里填自己的密钥。", httpStatus: null },
+        latencyMs: 2,
+        usage: null,
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  });
   const React = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { ConsoleProvider } = await import("./console-store");
@@ -228,7 +251,7 @@ test("clicking the card recheck after a missing_cli drill does not restore the b
       node.textContent?.includes("执行 Agent"),
     );
     assert.ok(card);
-    assert.match(card.textContent ?? "", /缺 CLI/);
+    assert.match(card.textContent ?? "", /受阻/);
     const recheck = card.querySelector("[data-testid='recheck-model']");
     assert.ok(recheck instanceof dom.window.HTMLButtonElement);
     await React.act(async () => {
@@ -237,11 +260,12 @@ test("clicking the card recheck after a missing_cli drill does not restore the b
     const after = [...dom.window.document.querySelectorAll(".team-card")].find((node) =>
       node.textContent?.includes("执行 Agent"),
     );
-    assert.match(after?.textContent ?? "", /缺 CLI/);
+    assert.match(after?.textContent ?? "", /在通联里填自己的密钥/);
   } finally {
     const exec = agents.find((agent) => agent.id === "agent-exec");
     if (exec) planRecover(exec, "2026-11-13T03:02:00.000Z");
     await React.act(async () => root.unmount());
+    setProviderTransport(null);
     dom.window.close();
   }
 });

@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -33,7 +34,22 @@ import {
 import { loadConsoleEffect, mayPersistConsole, type ConsoleHydrationPhase } from "./console-hydrate";
 import { registerMonitorTimers } from "./monitor-timers";
 import { fetchCredentialProbe, getProviderAdapter, rememberCredentials } from "./providers";
-import { buildTaskRequest } from "./providers/prompts";
+import { buildTaskRequest, taskSystemPrompt, taskUserContent } from "./providers/prompts";
+import {
+  cancelHarnessTurn,
+  fetchPendingHarnessRequests,
+  pauseHarnessTurn,
+  probeHarness,
+  resumeHarnessTurn,
+  resolveHarnessRequest,
+  startHarnessTurn,
+  subscribeHarnessEvents,
+} from "./harness/client";
+import {
+  resolveEffectivePermissionMode,
+  type HarnessAgentSpec,
+  type HarnessWorkerSpec,
+} from "./harness/protocol";
 import { tasksAwaitingInvoke } from "./project-machine";
 import { loadPersisted, savePersisted, type PersistedConsole } from "./persist";
 import { restoreConsole } from "./restore";
@@ -150,6 +166,9 @@ const initialState: ConsoleState = {
   query: "",
   selectedSessionId: seedSessions[0]?.id ?? null,
   selectedMessageId: null,
+  harnessStatus: "checking",
+  harnessEvents: [],
+  activeTurns: {},
 };
 
 function persistEditing(state: ConsoleState, task: Task): ConsoleState {
@@ -356,14 +375,74 @@ interface ConsoleContextValue {
   dispatch: (action: Action) => void;
   pendingCount: number;
   hydrated: boolean;
+  sendLeadMessage: (projectId: string, sessionId: string, text: string) => Promise<void>;
+  pauseTurn: (turnId: string) => Promise<void>;
+  resumeTurn: (turnId: string) => Promise<void>;
+  cancelTurn: (turnId: string) => Promise<void>;
+  resolveAuth: (id: string, decision: Exclude<AuthState, "pending">, scope?: string) => Promise<void>;
+  refreshHarness: () => Promise<void>;
 }
 
 const ConsoleContext = createContext<ConsoleContextValue | null>(null);
+
+function toAgentSpec(agent: Agent): HarnessAgentSpec | null {
+  if (!agent.model) return null;
+  return {
+    id: agent.id,
+    name: agent.name,
+    role: agent.role,
+    duty: agent.duty,
+    projectRole: agent.projectRole ?? "worker",
+    reportsTo: agent.reportsTo,
+    canTalkToUser: agent.canTalkToUser,
+    permissionMode: agent.permissionMode,
+    model: {
+      provider: agent.model.provider,
+      modelId: agent.model.modelId,
+      channel: agent.model.channel,
+      credentialRef: agent.model.credentialRef,
+    },
+  };
+}
+
+function projectWorkerSpecs(agents: Agent[], projectId: string, leadId: string): HarnessWorkerSpec[] {
+  return agents
+    .filter(
+      (item): item is Agent & { model: NonNullable<Agent["model"]> } =>
+        item.projectId === projectId &&
+        item.projectRole === "worker" &&
+        item.reportsTo === leadId &&
+        item.canTalkToUser === false &&
+        item.model != null &&
+        item.model.channel === "api_key",
+    )
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      role: item.role,
+      duty: item.duty,
+      projectRole: "worker",
+      reportsTo: leadId,
+      canTalkToUser: false,
+      permissionMode: item.permissionMode,
+      model: {
+        provider: item.model.provider,
+        modelId: item.model.modelId,
+        channel: item.model.channel,
+        credentialRef: item.model.credentialRef,
+      },
+    }));
+}
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [phase, setPhase] = useState<ConsoleHydrationPhase>("boot");
   const projectsRef = useRef(state.projects);
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
   const pendingCount = useMemo(
     () => state.auths.filter((item) => item.state === "pending").length,
     [state.auths],
@@ -371,6 +450,17 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const scheduleKey = state.projects
     .map((project) => `${project.id}:${project.watchdog.checkInterval}`)
     .join("|");
+
+  const refreshHarness = useCallback(async () => {
+    const probed = await probeHarness();
+    dispatch({ type: "set-harness-status", status: probed.status });
+    if (probed.status === "connected") {
+      const pending = await fetchPendingHarnessRequests();
+      if (pending.length > 0) {
+        dispatch({ type: "sync-harness-pending", requests: pending });
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -386,10 +476,28 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (probe.ok) rememberCredentials(probe.configured);
       dispatch({ type: "apply-credential-probe", probe });
     });
+    void probeHarness().then(async (probed) => {
+      if (cancelled) return;
+      dispatch({ type: "set-harness-status", status: probed.status });
+      if (probed.status === "connected") {
+        const pending = await fetchPendingHarnessRequests();
+        if (!cancelled && pending.length > 0) {
+          dispatch({ type: "sync-harness-pending", requests: pending });
+        }
+      }
+    });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (state.harnessStatus !== "connected") return;
+    return subscribeHarnessEvents(
+      (event) => dispatch({ type: "harness-event", event }),
+      (status) => dispatch({ type: "set-harness-status", status }),
+    );
+  }, [state.harnessStatus]);
 
   useEffect(() => {
     if (!mayPersistConsole(phase)) return;
@@ -408,6 +516,57 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (!agent?.model || agent.model.channel !== "api_key") continue;
       launchedTasks.add(key);
       const owner = state.users.find((user) => user.id === task.ownerId);
+
+      if (state.harnessStatus === "connected") {
+        const agentSpec = toAgentSpec(agent);
+        if (!agentSpec) continue;
+        const project = state.projects.find((p) => p.id === task.projectId);
+        const session = state.sessions.find((s) => s.taskId === task.id) ??
+          state.sessions.find((s) => s.projectId === task.projectId && s.channel === "lead");
+        const sessionId = session?.id ?? `session-task-${task.id}`;
+        const workers =
+          agent.projectRole === "lead" && project
+            ? projectWorkerSpecs(state.agents, project.id, agent.id)
+            : [];
+        void startHarnessTurn({
+          projectId: task.projectId,
+          sessionId,
+          taskId: task.id,
+          agent: agentSpec,
+          workers,
+          userText: taskUserContent(task, owner?.name ?? "负责人"),
+          systemPrompt:
+            agent.projectRole === "lead"
+              ? undefined
+              : taskSystemPrompt(agent.duty?.trim() || agent.role || "执行"),
+          permissionMode: resolveEffectivePermissionMode(
+            session?.permissionMode,
+            agent.permissionMode,
+            task.permissionMode,
+          ),
+        }).catch((error) => {
+          dispatch({
+            type: "settle-model-call",
+            projectId: task.projectId,
+            agentId: agent.id,
+            taskId: task.id,
+            kind: "task",
+            result: {
+              ok: false,
+              usage: null,
+              latencyMs: 0,
+              attempts: 1,
+              error: {
+                code: "network",
+                httpStatus: null,
+                message: error instanceof Error ? error.message : "无法连接本机引擎",
+              },
+            },
+          });
+        });
+        continue;
+      }
+
       const request = buildTaskRequest({ task, agent, ownerName: owner?.name ?? "负责人" });
       void getProviderAdapter()
         .invoke(request)
@@ -422,7 +581,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           });
         });
     }
-  }, [state.tasks, state.agents, state.users]);
+  }, [state.tasks, state.agents, state.users, state.projects, state.sessions, state.harnessStatus]);
 
   useEffect(() => {
     return registerMonitorTimers(
@@ -434,10 +593,102 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     );
   }, [scheduleKey]);
 
+  const sendLeadMessage = useCallback(async (projectId: string, sessionId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const current = stateRef.current;
+    const project = current.projects.find((item) => item.id === projectId);
+    const lead = current.agents.find((item) => item.id === project?.leadAgentId);
+    if (!project || !lead) return;
+    const leadSpec = toAgentSpec(lead);
+    if (!leadSpec || leadSpec.model.channel !== "api_key") return;
+    const session = current.sessions.find((item) => item.id === sessionId);
+    const history = current.messages
+      .filter((item) => item.sessionId === sessionId)
+      .slice(-10)
+      .map((item) => ({
+        role: (item.kind === "directive" ? "user" : "assistant") as "user" | "assistant",
+        content:
+          item.kind === "report"
+            ? `${item.conclusion}\n${item.points.join("\n")}`
+            : item.body,
+      }));
+    const workers = projectWorkerSpecs(current.agents, project.id, lead.id);
+    const started = await startHarnessTurn({
+      projectId,
+      sessionId,
+      agent: leadSpec,
+      workers,
+      userText: trimmed,
+      history,
+      permissionMode: resolveEffectivePermissionMode(session?.permissionMode, lead.permissionMode),
+    });
+    dispatch({
+      type: "update-turn-summary",
+      turn: {
+        turnId: started.turnId,
+        sessionId: started.sessionId,
+        projectId,
+        agentId: lead.id,
+        status: started.status,
+        permissionMode: started.permissionMode,
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  }, []);
+
+  const pauseTurn = useCallback(async (turnId: string) => {
+    const turn = await pauseHarnessTurn(turnId);
+    if (turn) dispatch({ type: "update-turn-summary", turn });
+  }, []);
+
+  const resumeTurn = useCallback(async (turnId: string) => {
+    const turn = await resumeHarnessTurn(turnId);
+    if (turn) dispatch({ type: "update-turn-summary", turn });
+  }, []);
+
+  const cancelTurn = useCallback(async (turnId: string) => {
+    const turn = await cancelHarnessTurn(turnId);
+    if (turn) dispatch({ type: "update-turn-summary", turn });
+  }, []);
+
+  const resolveAuth = useCallback(
+    async (id: string, decision: Exclude<AuthState, "pending">, scope?: string) => {
+      const auth = stateRef.current.auths.find((item) => item.id === id);
+      if (auth?.harnessRequestId) {
+        await resolveHarnessRequest(auth.harnessRequestId, { decision, scope });
+      }
+      dispatch({ type: "resolve-auth", id, decision, scope });
+    },
+    [],
+  );
+
   const hydrated = phase === "hydrated";
   const value = useMemo(
-    () => ({ state, dispatch, pendingCount, hydrated }),
-    [state, pendingCount, hydrated],
+    () => ({
+      state,
+      dispatch,
+      pendingCount,
+      hydrated,
+      sendLeadMessage,
+      pauseTurn,
+      resumeTurn,
+      cancelTurn,
+      resolveAuth,
+      refreshHarness,
+    }),
+    [
+      state,
+      pendingCount,
+      hydrated,
+      sendLeadMessage,
+      pauseTurn,
+      resumeTurn,
+      cancelTurn,
+      resolveAuth,
+      refreshHarness,
+    ],
   );
   return <ConsoleContext value={value}>{children}</ConsoleContext>;
 }

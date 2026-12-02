@@ -183,6 +183,35 @@ export const ADD_CUSTOM_WORKER = "加自定义子弟";
 export const WORKER_DUTY_HINT = "例如：翻译、数据分析、客服";
 export const WORKER_NAME_REQUIRED = "填写名称。";
 
+export const DESKTOP_REQUIRED = "需桌面版";
+export const HARNESS_LABEL = "本机引擎";
+export const HARNESS_MODERN = "Harness";
+export const HARNESS_STATUS_LABEL = {
+  checking: "探查中…",
+  connected: "已接通",
+  offline: "未启动",
+  web_only: "需桌面版",
+} as const;
+export const PERMISSION_MODE_TITLE = "授权分级";
+export const PERMISSION_MODE_LABEL = {
+  ask: "询问",
+  auto_edit: "自动接受编辑",
+  delegate: "代我批准",
+  full_access: "完全访问",
+} as const;
+export const PERMISSION_MODE_HINT = {
+  ask: "写文件、执行命令、抓取网页与外部调用前都要经过批阅。",
+  auto_edit: "工作区内读写与编辑自动放行；命令与外部访问仍需批阅。",
+  delegate: "读写、网页抓取与常规命令代为放行；高危命令与 GitHub 写操作仍需批阅。",
+  full_access: "本会话或门人所有内置工具直接放行（请谨慎使用）。",
+} as const;
+export const PAUSE_TURN = "暂停";
+export const RESUME_TURN = "继续";
+export const CANCEL_TURN = "中止";
+export const SEND_MESSAGE = "发送";
+export const LEAD_INPUT_PLACEHOLDER = "对宗主交代差事或发话…";
+export const HARNESS_DESKTOP_HINT = "当前为网页版或未连接本机引擎（127.0.0.1），实机工具调用与工作区执行需桌面版。";
+
 export function displayProjectRole(role: string | null | undefined): string {
   if (role === "lead") return LEAD;
   if (role === "watchdog") return WATCHDOG;

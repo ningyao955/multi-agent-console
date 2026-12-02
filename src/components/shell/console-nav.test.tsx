@@ -86,7 +86,16 @@ async function renderShell(pathname: string, snapshot: ReturnType<typeof baseSna
   const dom = installDom(pathname);
   if (snapshot) dom.window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
   setProviderTransport(
-    async () => new Response(JSON.stringify({ credentials: [] }), { status: 200, headers: { "content-type": "application/json" } }),
+    async () =>
+      new Response(
+        JSON.stringify({
+          providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+            provider,
+            sharedAvailable: true,
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
   );
   const React = await import("react");
   const { createRoot } = await import("react-dom/client");

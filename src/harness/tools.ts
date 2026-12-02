@@ -1,0 +1,363 @@
+import { exec } from "node:child_process";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+import type { ToolName } from "@/lib/harness/protocol";
+import type { FetchLike, ToolSchema } from "./llm-client";
+
+const MAX_FILE_BYTES = 32 * 1024;
+const MAX_EXEC_OUTPUT = 16 * 1024;
+const MAX_WEB_BYTES = 32 * 1024;
+
+export interface ToolExecContext {
+  workspaceRoot: string;
+  fetchImpl?: FetchLike;
+  githubApiBase?: string;
+  githubToken?: string;
+  allowLocalWebFetch?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface ToolExecResult {
+  ok: boolean;
+  output: string;
+}
+
+const BASE_TOOL_SCHEMAS: ToolSchema[] = [
+  {
+    name: "read_file",
+    description: "读取工作区内文本文件的内容（支持可选起止行）。",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对工作区根目录的文件路径" },
+        startLine: { type: "number", description: "起始行号（从 1 开始，可选）" },
+        endLine: { type: "number", description: "结束行号（含，可选）" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "list_dir",
+    description: "列出工作区内目录的直接子项。",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对工作区根目录的目录路径，默认 ." },
+      },
+    },
+  },
+  {
+    name: "write_file",
+    description: "在工作区内创建或覆盖文件。",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对工作区根目录的文件路径" },
+        content: { type: "string", description: "完整文件内容" },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "edit_file",
+    description: "在工作区已有文件中执行精确字符串替换。",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对工作区根目录的文件路径" },
+        target: { type: "string", description: "待替换的原文本" },
+        replacement: { type: "string", description: "替换后的新文本" },
+        replaceAll: { type: "boolean", description: "是否替换全部匹配，默认 false" },
+      },
+      required: ["path", "target", "replacement"],
+    },
+  },
+  {
+    name: "run_command",
+    description: "在工作区目录内执行单条 shell 命令并返回退出码与输出。",
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "要执行的命令" },
+        cwd: { type: "string", description: "相对工作区根目录的工作目录，默认 ." },
+        timeoutMs: { type: "number", description: "超时毫秒数（默认 30000，最大 120000）" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "web_fetch",
+    description: "通过 HTTP GET 抓取公开网页文本。",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "http:// 或 https:// 网址" },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "github_api",
+    description: "直接调用 GitHub REST API（无需本机 gh CLI），endpoint 必须以 / 开头。",
+    parameters: {
+      type: "object",
+      properties: {
+        endpoint: { type: "string", description: "以 / 开头的 API 路径，例如 /repos/owner/repo" },
+        method: { type: "string", enum: ["GET", "POST", "PATCH", "PUT", "DELETE"], description: "HTTP 方法，默认 GET" },
+        body: { type: "object", description: "可选 JSON 请求体" },
+      },
+      required: ["endpoint"],
+    },
+  },
+];
+
+const DELEGATE_SCHEMA: ToolSchema = {
+  name: "delegate_task",
+  description: "宗主把子差事派给指定子弟，子弟执行完毕后向宗主禀报。",
+  parameters: {
+    type: "object",
+    properties: {
+      workerId: { type: "string", description: "目标子弟的 ID" },
+      goal: { type: "string", description: "要子弟完成的具体目标" },
+      outOfScope: { type: "string", description: "不做什么（边界约束）" },
+      artifact: { type: "string", description: "期望呈交的输出物形式" },
+    },
+    required: ["workerId", "goal"],
+  },
+};
+
+export function toolSchemasForRole(projectRole: "lead" | "worker" | "watchdog"): ToolSchema[] {
+  if (projectRole === "watchdog") return [];
+  if (projectRole === "lead") return [...BASE_TOOL_SCHEMAS, DELEGATE_SCHEMA];
+  return [...BASE_TOOL_SCHEMAS];
+}
+
+export function resolveWithinWorkspace(workspaceRoot: string, inputPath: string): string {
+  const root = path.resolve(workspaceRoot);
+  const candidate = path.resolve(root, inputPath || ".");
+  const rel = path.relative(root, candidate);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`路径越界：${inputPath} 超出工作区根目录`);
+  }
+  return candidate;
+}
+
+function isBlockedHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (
+    lower === "localhost" ||
+    lower === "localhost.localdomain" ||
+    lower.endsWith(".local") ||
+    lower.endsWith(".internal")
+  ) {
+    return true;
+  }
+  const ipKind = net.isIP(lower.replace(/^\[|\]$/g, ""));
+  if (ipKind === 4) {
+    const parts = lower.split(".").map(Number);
+    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+  } else if (ipKind === 6) {
+    const stripped = lower.replace(/^\[|\]$/g, "");
+    if (stripped === "::1" || stripped === "::" || stripped.startsWith("fc") || stripped.startsWith("fd") || stripped.startsWith("fe80")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripHtml(raw: string): string {
+  return raw
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateOutput(text: string, maxBytes: number): string {
+  if (text.length <= maxBytes) return text;
+  return `${text.slice(0, maxBytes)}\n…（输出过长，已截断至 ${maxBytes} 字符）`;
+}
+
+export async function executeBuiltinTool(
+  toolName: Exclude<ToolName, "delegate_task">,
+  args: Record<string, unknown>,
+  ctx: ToolExecContext,
+): Promise<ToolExecResult> {
+  try {
+    switch (toolName) {
+      case "read_file": {
+        const target = resolveWithinWorkspace(ctx.workspaceRoot, String(args.path ?? ""));
+        const content = await readFile(target, "utf8");
+        const lines = content.split(/\r?\n/);
+        const start = typeof args.startLine === "number" && args.startLine >= 1 ? Math.floor(args.startLine) : 1;
+        const end = typeof args.endLine === "number" && args.endLine >= start ? Math.floor(args.endLine) : lines.length;
+        const slice = lines.slice(start - 1, end).join("\n");
+        return { ok: true, output: truncateOutput(slice, MAX_FILE_BYTES) };
+      }
+      case "list_dir": {
+        const target = resolveWithinWorkspace(ctx.workspaceRoot, String(args.path ?? "."));
+        const entries = await readdir(target, { withFileTypes: true });
+        const lines = entries.slice(0, 200).map((entry) =>
+          `${entry.isDirectory() ? "[dir]" : "[file]"} ${entry.name}`,
+        );
+        return { ok: true, output: lines.join("\n") || "（空目录）" };
+      }
+      case "write_file": {
+        const relPath = String(args.path ?? "");
+        const target = resolveWithinWorkspace(ctx.workspaceRoot, relPath);
+        await mkdir(path.dirname(target), { recursive: true });
+        const content = String(args.content ?? "");
+        await writeFile(target, content, "utf8");
+        return { ok: true, output: `已写入 ${relPath}（${content.length} 字符）` };
+      }
+      case "edit_file": {
+        const relPath = String(args.path ?? "");
+        const target = resolveWithinWorkspace(ctx.workspaceRoot, relPath);
+        const original = await readFile(target, "utf8");
+        const needle = String(args.target ?? "");
+        const replacement = String(args.replacement ?? "");
+        if (!needle || !original.includes(needle)) {
+          return { ok: false, output: `未在 ${relPath} 中找到匹配的目标片段。` };
+        }
+        const replaceAll = Boolean(args.replaceAll);
+        const updated = replaceAll
+          ? original.split(needle).join(replacement)
+          : original.replace(needle, replacement);
+        await writeFile(target, updated, "utf8");
+        return { ok: true, output: `已更新 ${relPath}` };
+      }
+      case "run_command": {
+        const command = String(args.command ?? "").trim();
+        if (!command) return { ok: false, output: "命令不能为空。" };
+        const cwd = resolveWithinWorkspace(ctx.workspaceRoot, String(args.cwd ?? "."));
+        const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 30_000, 500), 120_000);
+        return await new Promise<ToolExecResult>((resolve) => {
+          exec(
+            command,
+            {
+              cwd,
+              timeout: timeoutMs,
+              maxBuffer: MAX_EXEC_OUTPUT * 2,
+              signal: ctx.signal,
+            },
+            (error, stdout, stderr) => {
+              const out = truncateOutput(String(stdout ?? ""), MAX_EXEC_OUTPUT);
+              const err = truncateOutput(String(stderr ?? ""), MAX_EXEC_OUTPUT);
+              const timedOut = Boolean((error as { killed?: boolean } | null)?.killed);
+              const exitCode = error && typeof (error as { code?: unknown }).code === "number"
+                ? (error as { code: number }).code
+                : error
+                  ? 1
+                  : 0;
+              const body = [
+                `exitCode: ${exitCode}${timedOut ? " (timedOut)" : ""}`,
+                out ? `stdout:\n${out}` : "",
+                err ? `stderr:\n${err}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n");
+              resolve({ ok: exitCode === 0 && !timedOut, output: body });
+            },
+          );
+        });
+      }
+      case "web_fetch": {
+        const rawUrl = String(args.url ?? "").trim();
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          return { ok: false, output: `无效网址：${rawUrl}` };
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { ok: false, output: "只允许 http:// 或 https:// 协议。" };
+        }
+        if (!ctx.allowLocalWebFetch && isBlockedHostname(parsed.hostname)) {
+          return { ok: false, output: `已阻止访问内网或本机地址：${parsed.hostname}` };
+        }
+        const fetchImpl = ctx.fetchImpl ?? fetch;
+        const timeout = AbortSignal.timeout(15_000);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        timeout.addEventListener("abort", abort, { once: true });
+        ctx.signal?.addEventListener("abort", abort, { once: true });
+        try {
+          const response = await fetchImpl(parsed.toString(), {
+            method: "GET",
+            redirect: "follow",
+            signal: controller.signal,
+            headers: { "user-agent": "yishitang-harness/0.1" },
+          });
+          const contentType = response.headers.get("content-type") ?? "";
+          const raw = await response.text();
+          const cleaned = contentType.includes("html") ? stripHtml(raw) : raw;
+          return {
+            ok: response.ok,
+            output: `HTTP ${response.status}\n${truncateOutput(cleaned, MAX_WEB_BYTES)}`,
+          };
+        } finally {
+          timeout.removeEventListener("abort", abort);
+          ctx.signal?.removeEventListener("abort", abort);
+        }
+      }
+      case "github_api": {
+        const endpoint = String(args.endpoint ?? "").trim();
+        if (!endpoint.startsWith("/")) {
+          return { ok: false, output: "GitHub API endpoint 必须以 / 开头。" };
+        }
+        const method = typeof args.method === "string" ? args.method.trim().toUpperCase() : "GET";
+        if (!["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)) {
+          return { ok: false, output: `不支持的 HTTP 方法：${method}` };
+        }
+        const base = (ctx.githubApiBase ?? "https://api.github.com").replace(/\/+$/, "");
+        const url = `${base}${endpoint}`;
+        const headers: Record<string, string> = {
+          accept: "application/vnd.github+json",
+          "user-agent": "yishitang-harness/0.1",
+        };
+        if (ctx.githubToken) {
+          headers.authorization = `Bearer ${ctx.githubToken}`;
+        }
+        const hasBody = method !== "GET" && args.body !== undefined;
+        if (hasBody) headers["content-type"] = "application/json";
+
+        const fetchImpl = ctx.fetchImpl ?? fetch;
+        const timeout = AbortSignal.timeout(15_000);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        timeout.addEventListener("abort", abort, { once: true });
+        ctx.signal?.addEventListener("abort", abort, { once: true });
+        try {
+          const response = await fetchImpl(url, {
+            method,
+            headers,
+            body: hasBody ? JSON.stringify(args.body) : undefined,
+            signal: controller.signal,
+          });
+          const text = await response.text();
+          return {
+            ok: response.ok,
+            output: `HTTP ${response.status}\n${truncateOutput(text, MAX_WEB_BYTES)}`,
+          };
+        } finally {
+          timeout.removeEventListener("abort", onAbortFallback(abort));
+          ctx.signal?.removeEventListener("abort", abort);
+        }
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      output: error instanceof Error ? error.message : "工具执行失败",
+    };
+  }
+}
+
+function onAbortFallback(fn: () => void) {
+  return fn;
+}

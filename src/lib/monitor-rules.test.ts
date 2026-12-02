@@ -112,7 +112,26 @@ test("dropping a bot blocks its running tasks and does not change the model", ()
 });
 
 test("a card recheck after a missing_cli drill does not restore the bot", () => {
-  const state = demoState();
+  const base = demoState();
+  const state = {
+    ...base,
+    agents: base.agents.map((agent) =>
+      agent.id === "agent-exec"
+        ? {
+            ...agent,
+            model: {
+              provider: "claude",
+              modelId: "claude-sonnet",
+              channel: "cli" as const,
+              credentialRef: "cli:claude:agent-exec",
+              availability: "ok" as const,
+              checkedAt: "2026-11-13T00:00:00.000Z",
+              checkError: null,
+            },
+          }
+        : agent,
+    ),
+  };
   const bot = state.agents.find((agent) => agent.id === "agent-exec");
   assert.ok(bot);
   const drill = planDropAgent(bot, state.agents, "2026-11-13T03:00:00.000Z");
@@ -214,9 +233,32 @@ test("three refreshes while a worker is down do not add alerts or Watchdog lines
   );
 });
 
+function cliFixtureState(): MachineState {
+  const base = demoState();
+  return {
+    ...base,
+    agents: base.agents.map((agent) =>
+      agent.id === "agent-exec" || agent.id === "agent-watchdog"
+        ? {
+            ...agent,
+            model: {
+              provider: "claude",
+              modelId: "claude-sonnet",
+              channel: "cli" as const,
+              credentialRef: `cli:claude:${agent.id}`,
+              availability: "ok" as const,
+              checkedAt: "2026-11-13T00:00:00.000Z",
+              checkError: null,
+            },
+          }
+        : agent,
+    ),
+  };
+}
+
 test("drop, recover, and drop again records two error events", () => {
   for (const id of ["agent-exec", "agent-watchdog"] as const) {
-    const state = demoState();
+    const state = cliFixtureState();
     const bot = state.agents.find((agent) => agent.id === id);
     assert.ok(bot);
     const first = planDropAgent(bot, state.agents, "2026-11-13T03:00:00.000Z");
@@ -247,7 +289,7 @@ function clearDrops(state: MachineState) {
 }
 
 test("a refresh that restores the dependency but leaves the bot blocked adds nothing", () => {
-  const state = demoState();
+  const state = cliFixtureState();
   clearDrops(state);
   const worker = state.agents.find((agent) => agent.id === "agent-exec");
   assert.ok(worker);
@@ -375,7 +417,7 @@ test("old timestamped dedupe keys collapse to one key per bot", () => {
 });
 
 test("Watchdog recovery is recorded by the monitor", () => {
-  const state = demoState();
+  const state = cliFixtureState();
   const watchdog = state.agents.find((agent) => agent.id === "agent-watchdog");
   assert.ok(watchdog);
   const down = planDropAgent(watchdog, state.agents, "2026-11-13T03:00:00.000Z");

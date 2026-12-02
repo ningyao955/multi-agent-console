@@ -470,6 +470,7 @@ export function serializeProjectData(project: Project, agents: Agent[]) {
       reportsTo: agent.reportsTo ?? null,
       canTalkToUser: agent.canTalkToUser ?? null,
       runtime: agent.runtime ?? null,
+      permissionMode: agent.permissionMode ?? "ask",
       model: agent.model
         ? {
             provider: agent.model.provider,

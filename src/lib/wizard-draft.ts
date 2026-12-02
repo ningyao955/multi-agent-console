@@ -8,7 +8,7 @@ import {
   type MonitorType,
   type ResumeMap,
 } from "@/lib/domain/project";
-import { SEED_CHECKED_AT, checkBindingSync } from "@/lib/providers";
+import { SEED_CHECKED_AT } from "@/lib/providers";
 import { LEAD } from "@/lib/ui-terms";
 
 export interface BotForm {
@@ -48,10 +48,15 @@ export const WORKER_TEMPLATES = [
 ] as const;
 
 function readyModel(): ModelBinding {
-  return checkBindingSync(
-    { provider: "claude", modelId: "claude-sonnet", channel: "cli" },
-    SEED_CHECKED_AT,
-  );
+  return {
+    provider: "deepseek",
+    modelId: "deepseek-flash",
+    channel: "api_key",
+    credentialRef: "key:deepseek",
+    availability: "missing_key",
+    checkedAt: SEED_CHECKED_AT,
+    checkError: null,
+  };
 }
 
 export function createInitialDraft(): WizardDraft {
