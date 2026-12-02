@@ -226,6 +226,10 @@ test("web_only mode shows 需桌面版 in SessionsView and ConnectionsView witho
       dom.window.document.querySelector("[data-testid='harness-desktop-note']")?.textContent ?? "",
       new RegExp(DESKTOP_REQUIRED),
     );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='key-storage-note']")?.textContent ?? "",
+      /密钥只存在本浏览器/,
+    );
     const sendBtn = dom.window.document.querySelector("[data-testid='lead-chat-send']");
     assert.ok(sendBtn instanceof dom.window.HTMLButtonElement);
     assert.equal(sendBtn.disabled, true);
@@ -458,6 +462,211 @@ test("ConnectionsView offers one-click legacy localStorage import when connected
     );
   } finally {
     dom.window.localStorage.clear();
+    await React.act(async () => root.unmount());
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});
+
+test("Stage 4 UI renders structured question options, TaskDrawer authorization envelope, and Intake/Watchdog cards", async () => {
+  const dom = installDom("http://127.0.0.1:3000/approvals");
+  const resolved: { requestId: string; selectedOptionId?: string; answerText?: string }[] = [];
+
+  setProviderTransport(
+    async () =>
+      new Response(
+        JSON.stringify({
+          providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+            provider,
+            sharedAvailable: true,
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+
+  setHarnessClientOverride({
+    isLocalHost: () => true,
+    probe: async () => ({
+      ok: true,
+      service: "yishitang-harness",
+      version: "0.1.0",
+      workspaceRoot: "/tmp/ws",
+      dataDir: "/home/user/.yishitang",
+      activeTurns: 0,
+      pendingRequests: 1,
+    }),
+    loadState: async () => ({
+      exists: false,
+      state: null,
+      meta: null,
+      dataDir: "/home/user/.yishitang",
+    }),
+    fetchKeyTails: async () => ({}),
+    fetchPending: async () => [
+      {
+        requestId: "req-question-1",
+        sessionId: "session-lead-demo",
+        turnId: "turn-q-1",
+        projectId: demoProjectId,
+        agentId: "agent-coord",
+        taskId: "task-unblock",
+        toolName: "ask_user_question",
+        toolCallId: "tc-q-1",
+        risk: "low",
+        actionType: "other",
+        title: "需要你拍板",
+        summary: "选择打包方式",
+        scope: "仅回答问题",
+        impact: "回传给宗主",
+        argsPreview: {},
+        structuredQuestion: {
+          question: "选择打包方式？",
+          options: [
+            { id: "opt-dir", label: "绿色目录版" },
+            { id: "opt-cli", label: "仅命令行" },
+          ],
+        },
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    subscribeEvents: (_onEvent, onStatus) => {
+      onStatus?.("connected");
+      return () => {};
+    },
+    resolveRequest: async (requestId, body) => {
+      resolved.push({
+        requestId,
+        selectedOptionId: body.selectedOptionId,
+        answerText: body.answerText,
+      });
+      return true;
+    },
+    fetchIntakePolicy: async () => ({
+      mode: "observe",
+      policyVersion: "policy-v1",
+      allowedAuthors: [],
+      allowedRepos: [],
+      ignoreAuthors: [],
+      ignoreLabels: [],
+      triggerKeywords: [],
+      defaultMaxStep: "仅限独立工作区",
+    }),
+    fetchIntakeLog: async () => [],
+    fetchIntakeRoutes: async () => [
+      {
+        threadKey: "github:repo#1",
+        projectId: demoProjectId,
+        taskId: "task-env-1",
+        sessionId: "sess-env-1",
+        policyVersion: "policy-v2",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ],
+    fetchExternalWatchdogStatus: async () => ({
+      status: {
+        active: true,
+        state: "healthy",
+        restartCount: 0,
+        lastIncident: null,
+      },
+      incidents: [],
+    }),
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider, useConsole } = await import("../console-store");
+  const { ApprovalsView } = await import("../../components/approvals/approvals-view");
+  const { TaskDrawer } = await import("../../components/tasks/task-drawer");
+  const { ConnectionsView } = await import("../../components/settings/connections-view");
+
+  function TaskProbe() {
+    const { state, dispatch } = useConsole();
+    return (
+      <button
+        type="button"
+        data-testid="open-envelope-task"
+        onClick={() => {
+          dispatch({
+            type: "accept-intake-task",
+            projectId: demoProjectId,
+            taskId: "task-env-1",
+            sessionId: "sess-env-1",
+            title: "来自 Issue 的差事",
+            body: "正文",
+            author: "ningyao955",
+            sourceThreadKey: "github:repo#1",
+            authorizationEnvelope: {
+              reason: "命中关键词「修复」",
+              maxStep: "改稿并待复核",
+              policyVersion: "policy-v2",
+              grantedAt: "2026-12-01T00:00:00.000Z",
+            },
+            at: "2026-12-01T00:00:00.000Z",
+          });
+          dispatch({ type: "select-task", id: "task-env-1" });
+        }}
+      >
+        {state.tasks.length}
+      </button>
+    );
+  }
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await React.act(async () => {
+      root.render(
+        <SearchParamsContext.Provider value={new URLSearchParams()}>
+          <AppRouterContext.Provider value={router}>
+            <ConsoleProvider>
+              <ApprovalsView projectId={demoProjectId} />
+              <ConnectionsView />
+              <TaskDrawer />
+              <TaskProbe />
+            </ConsoleProvider>
+          </AppRouterContext.Provider>
+        </SearchParamsContext.Provider>,
+      );
+    });
+
+    const optBtn = dom.window.document.querySelector("[data-testid='question-option-opt-dir']");
+    assert.ok(optBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      optBtn.click();
+    });
+    assert.deepEqual(resolved, [
+      { requestId: "req-question-1", selectedOptionId: "opt-dir", answerText: "绿色目录版" },
+    ]);
+
+    const openEnv = dom.window.document.querySelector("[data-testid='open-envelope-task']");
+    assert.ok(openEnv instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      openEnv.click();
+    });
+    const envelopeBox = dom.window.document.querySelector("[data-testid='task-auth-envelope']");
+    assert.ok(envelopeBox);
+    assert.match(envelopeBox.textContent ?? "", /policy-v2/);
+    assert.match(envelopeBox.textContent ?? "", /命中关键词/);
+
+    assert.ok(dom.window.document.querySelector("[data-testid='intake-mode-select']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='intake-source-select']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='intake-body-input']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='watchdog-refresh-btn']"));
+    assert.match(
+      dom.window.document.querySelector("[data-testid='key-storage-note']")?.textContent ?? "",
+      /~\/\.yishitang\/keys\.json/,
+    );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='intake-routes-list']")?.textContent ?? "",
+      /github:repo#1/,
+    );
+    assert.match(
+      dom.window.document.querySelector("[data-testid='external-watchdog-card']")?.textContent ?? "",
+      /运行中（healthy）/,
+    );
+  } finally {
     await React.act(async () => root.unmount());
     setHarnessClientOverride(null);
     setProviderTransport(null);

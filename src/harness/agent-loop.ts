@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { AuthState, PermissionMode } from "@/lib/domain/types";
+import type { AuthState, PermissionMode, StructuredQuestion } from "@/lib/domain/types";
 import {
   resolveEffectivePermissionMode,
   type HarnessAgentSpec,
@@ -19,6 +19,7 @@ import { SessionEventLog } from "./event-log";
 import { callLlmTurn, type FetchLike, type LoopMessage } from "./llm-client";
 import { evaluatePermission, sanitizeArgsPreview } from "./permissions";
 import { executeBuiltinTool, resolveWithinWorkspace, toolSchemasForRole } from "./tools";
+import { ensureTaskWorkspace } from "./workspaces";
 
 export interface HarnessSecrets {
   keysByProvider: Record<string, string>;
@@ -69,6 +70,31 @@ function defaultWorkerSystem(worker: HarnessWorkerSpec): string {
     "你可以调用工具读取、修改工作区或检索资料，完成后向宗主提交结构化汇报。",
     "严禁编造未实际读取或执行的工具结果。",
   ].join("\n");
+}
+
+function parseStructuredQuestion(args: Record<string, unknown>): StructuredQuestion | undefined {
+  const question = typeof args.question === "string" ? args.question.trim() : "";
+  if (!question) return undefined;
+  const rawOptions = Array.isArray(args.options) ? args.options : [];
+  const options = rawOptions
+    .map((item, idx) => {
+      if (!item || typeof item !== "object") return null;
+      const rec = item as Record<string, unknown>;
+      const label = typeof rec.label === "string" ? rec.label.trim() : "";
+      if (!label) return null;
+      const id = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `opt-${idx + 1}`;
+      const description =
+        typeof rec.description === "string" && rec.description.trim()
+          ? rec.description.trim()
+          : undefined;
+      return { id, label, ...(description ? { description } : {}) };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+  return {
+    question,
+    options: options.length > 0 ? options : [{ id: "confirm", label: "继续" }],
+    allowCustom: args.allowCustom === true,
+  };
 }
 
 function sumUsage(a: TokenUsage | null, b: TokenUsage | null): TokenUsage | null {
@@ -179,7 +205,9 @@ export class HarnessRuntime {
 
     const turnWorkspace = request.workspaceDir
       ? resolveWithinWorkspace(this.workspaceRoot, request.workspaceDir)
-      : this.workspaceRoot;
+      : request.taskId
+        ? await ensureTaskWorkspace(this.dataDir, request.taskId)
+        : this.workspaceRoot;
 
     await this.eventLog.append(
       {
@@ -355,9 +383,15 @@ export class HarnessRuntime {
     toolCallId: string;
     args: Record<string, unknown>;
     permissionMode: PermissionMode;
+    requireCommandApproval?: boolean;
     ephemeralSecretList: string[];
-  }): Promise<{ decision: Exclude<AuthState, "pending">; scope?: string } | { cancelled: true }> {
-    const perm = evaluatePermission(params.toolName, params.args, params.permissionMode);
+  }): Promise<
+    | { decision: Exclude<AuthState, "pending">; scope?: string; selectedOptionId?: string; answerText?: string }
+    | { cancelled: true }
+  > {
+    const perm = evaluatePermission(params.toolName, params.args, params.permissionMode, {
+      requireCommandApproval: params.requireCommandApproval,
+    });
     if (perm.decision === "allow") {
       return { decision: "approved" };
     }
@@ -365,6 +399,8 @@ export class HarnessRuntime {
     const requestId = `req-${crypto.randomUUID()}`;
     const at = new Date().toISOString();
     const argsPreview = sanitizeArgsPreview(params.args);
+    const structuredQuestion =
+      params.toolName === "ask_user_question" ? parseStructuredQuestion(params.args) : undefined;
 
     const item: PendingApprovalItem = {
       requestId,
@@ -382,6 +418,7 @@ export class HarnessRuntime {
       scope: perm.scope,
       impact: perm.impact,
       argsPreview,
+      ...(structuredQuestion ? { structuredQuestion } : {}),
       createdAt: at,
     };
 
@@ -412,6 +449,7 @@ export class HarnessRuntime {
         scope: perm.scope,
         impact: perm.impact,
         argsPreview,
+        ...(structuredQuestion ? { structuredQuestion } : {}),
       },
       params.ephemeralSecretList,
     );
@@ -436,6 +474,8 @@ export class HarnessRuntime {
           requestId,
           decision: resolution.decision,
           scope: resolution.scope,
+          ...(resolution.selectedOptionId ? { selectedOptionId: resolution.selectedOptionId } : {}),
+          ...(resolution.answerText ? { answerText: resolution.answerText } : {}),
           resolvedBy: "user",
         },
         params.ephemeralSecretList,
@@ -614,6 +654,7 @@ export class HarnessRuntime {
           toolCallId: call.id,
           args: call.arguments,
           permissionMode,
+          requireCommandApproval: Boolean(request.taskId),
           ephemeralSecretList,
         });
 
@@ -700,6 +741,41 @@ export class HarnessRuntime {
             name: call.name,
             content: delegated.output,
             isError: delegated.outcome === "failed",
+          });
+          continue;
+        }
+
+        if (call.name === "ask_user_question") {
+          const answerSummary = [
+            approval.selectedOptionId ? `选项ID：${approval.selectedOptionId}` : "",
+            approval.answerText ? `用户答复：${approval.answerText}` : "",
+            approval.scope ? `范围补充：${approval.scope}` : "",
+          ]
+            .filter(Boolean)
+            .join("；") || "用户已确认继续。";
+          await this.eventLog.append(
+            {
+              id: `evt-${crypto.randomUUID()}`,
+              type: "item.started",
+              sessionId,
+              turnId,
+              projectId: request.projectId,
+              agentId: agent.id,
+              taskId: request.taskId,
+              at: new Date().toISOString(),
+              itemKind: "tool_result",
+              status: "completed",
+              toolName: call.name,
+              toolCallId: call.id,
+              summary: `用户已拍板：${answerSummary}`,
+            },
+            ephemeralSecretList,
+          );
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            name: call.name,
+            content: answerSummary,
           });
           continue;
         }

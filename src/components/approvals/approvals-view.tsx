@@ -10,7 +10,7 @@ import { DataPlaceholder } from "@/components/console/data-placeholder";
 import { useConsole } from "@/lib/console-store";
 import type { AuthRequest, Risk } from "@/lib/domain";
 import { formatStamp } from "@/lib/format";
-import { CHANGE_SCOPE, RISK, THINK_AGAIN } from "@/lib/ui-terms";
+import { CHANGE_SCOPE, RISK, STRUCTURED_QUESTION_HINT, THINK_AGAIN } from "@/lib/ui-terms";
 
 const RISK_LABEL: Record<Risk, string> = RISK;
 
@@ -129,6 +129,12 @@ export function ApprovalsView({ projectId }: { projectId: string }) {
                     if (auth.risk === "high") setConfirmId(auth.id);
                     else void resolveAuth(auth.id, "approved");
                   }}
+                  onSelectOption={(optionId, label) =>
+                    void resolveAuth(auth.id, "approved", undefined, {
+                      selectedOptionId: optionId,
+                      answerText: label,
+                    })
+                  }
                   onReject={() => void resolveAuth(auth.id, "rejected")}
                   onToggleScope={() => {
                     setScopeError(false);
@@ -186,6 +192,7 @@ function PendingCard({
   scopeText,
   scopeError,
   onApprove,
+  onSelectOption,
   onReject,
   onToggleScope,
   onScopeText,
@@ -199,6 +206,7 @@ function PendingCard({
   scopeText: string;
   scopeError: boolean;
   onApprove: () => void;
+  onSelectOption: (optionId: string, label: string) => void;
   onReject: () => void;
   onToggleScope: () => void;
   onScopeText: (value: string) => void;
@@ -215,7 +223,27 @@ function PendingCard({
       <div className="t-sm">{RISK_LABEL[auth.risk]}</div>
       <h2 className="auth-title">{auth.title}</h2>
       <p className="auth-summary">{auth.summary}</p>
-      {auth.toolName ? (
+      {auth.structuredQuestion ? (
+        <div className="structured-question" data-testid="structured-question-box">
+          <p className="t-sm muted">{STRUCTURED_QUESTION_HINT}</p>
+          <p className="t-md">{auth.structuredQuestion.question}</p>
+          <div className="inline-actions">
+            {auth.structuredQuestion.options.map((opt) => (
+              <Button
+                key={opt.id}
+                type="button"
+                variant="outline"
+                data-testid={`question-option-${opt.id}`}
+                title={opt.description}
+                onClick={() => onSelectOption(opt.id, opt.label)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {auth.toolName && !auth.structuredQuestion ? (
         <pre className="auth-args mono">
           {auth.toolName}
           {auth.argsPreview ? ` ${JSON.stringify(auth.argsPreview)}` : ""}

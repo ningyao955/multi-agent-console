@@ -7,14 +7,13 @@ files:
   - dist-electron/preload.cjs
   - dist-electron/harness-cli.cjs
   - package.json
-extraResources:
-  - from: dist-electron/next-standalone
-    to: next-standalone
+afterPack: scripts/after-pack.cjs
 asar: false
 win:
   target:
     - dir
   executableName: Yishitang
+  artifactName: Yishitang-${version}-${os}-${arch}.${ext}
   signAndEditExecutable: false
 mac:
   target:

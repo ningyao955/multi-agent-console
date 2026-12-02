@@ -14,6 +14,7 @@ import {
   KEY_CLEAR,
   KEY_CLEAR_ALL,
   KEY_CLEARED,
+  KEY_LOCAL_NOTE,
   KEY_PLACEHOLDER,
   KEY_REPLACE,
   KEY_SAVE,
@@ -118,7 +119,9 @@ export function KeyPanel({ shared, reachable }: { shared: SharedRow[]; reachable
         </button>
       </div>
       <div className="key-note">
-        <p>{KEY_BROWSER_NOTE}</p>
+        <p data-testid="key-storage-note">
+          {state.harnessStatus === "connected" ? KEY_LOCAL_NOTE : KEY_BROWSER_NOTE}
+        </p>
         <p data-testid="key-shared-note">
           {anyShared ? (
             <>部署方已开启共享密钥：打开本网址的人都在花<span className="key-quota">部署方的额度</span>。你没填的服务商会先用共享额度，填了自己的就只用你的。</>

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -78,6 +79,103 @@ test("bundled harness-cli.cjs runs standalone on plain Node without tsx and answ
       child.once("exit", () => resolve());
       setTimeout(resolve, 1_500);
     });
-    await rm(tmpDir, { recursive: true, force: true });
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("bundled harness-cli.cjs runs supervise on plain Node and exposes active watchdog status", async () => {
+  const rootDir = process.cwd();
+  execFileSync(process.execPath, [path.join(rootDir, "scripts", "prepare-electron.mjs"), "--skip-next"], {
+    cwd: rootDir,
+    stdio: "pipe",
+  });
+
+  const bundledCli = path.join(rootDir, "dist-electron", "harness-cli.cjs");
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "yishitang-supervise-"));
+  const port = await findFreePort(0, "127.0.0.1");
+  const child = spawn(
+    process.execPath,
+    [
+      bundledCli,
+      "supervise",
+      "--port",
+      String(port),
+      "--workspace",
+      tmpDir,
+      "--data-dir",
+      tmpDir,
+      "--interval-ms",
+      "400",
+    ],
+    {
+      cwd: tmpDir,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+
+  let harnessPid: number | undefined;
+  try {
+    const ready = await waitForHttpReady(`http://127.0.0.1:${port}/health`, 10_000);
+    assert.equal(ready, true);
+
+    const healthRes = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(healthRes.status, 200);
+
+    const wdRes = await fetch(`http://127.0.0.1:${port}/watchdog/status`);
+    assert.equal(wdRes.status, 200);
+    const wdBody = (await wdRes.json()) as {
+      status?: { active?: boolean; harnessPid?: number };
+    };
+    assert.equal(wdBody.status?.active, true);
+    assert.equal(typeof wdBody.status?.harnessPid, "number");
+    harnessPid = wdBody.status?.harnessPid;
+  } finally {
+    if (typeof harnessPid === "number") {
+      try {
+        process.kill(harnessPid);
+      } catch {
+        // Ignore already exited child
+      }
+    }
+    child.kill();
+    await new Promise<void>((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once("exit", () => resolve());
+      setTimeout(resolve, 1_500);
+    });
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("afterPack hook preserves next-standalone server and node_modules in Electron resources", async () => {
+  const req = createRequire(import.meta.url);
+  const afterPack = req("../scripts/after-pack.cjs") as (ctx: {
+    electronPlatformName: string;
+    appOutDir: string;
+    packager: { projectDir: string; appInfo: { productFilename: string } };
+  }) => Promise<void>;
+
+  const tmpProj = await mkdtemp(path.join(os.tmpdir(), "yishitang-proj-"));
+  const tmpOut = await mkdtemp(path.join(os.tmpdir(), "yishitang-out-"));
+  try {
+    const standalone = path.join(tmpProj, "dist-electron", "next-standalone");
+    await mkdir(path.join(standalone, "node_modules", "next"), { recursive: true });
+    await writeFile(path.join(standalone, "server.js"), "// server\n", "utf8");
+    await writeFile(path.join(standalone, "node_modules", "next", "package.json"), "{\"name\":\"next\"}\n", "utf8");
+
+    await afterPack({
+      electronPlatformName: "win32",
+      appOutDir: tmpOut,
+      packager: { projectDir: tmpProj, appInfo: { productFilename: "Yishitang" } },
+    });
+
+    assert.equal(existsSync(path.join(tmpOut, "resources", "next-standalone", "server.js")), true);
+    assert.equal(
+      existsSync(path.join(tmpOut, "resources", "next-standalone", "node_modules", "next", "package.json")),
+      true,
+    );
+  } finally {
+    await rm(tmpProj, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await rm(tmpOut, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

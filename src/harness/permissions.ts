@@ -165,6 +165,15 @@ function describeToolAction(
         impact: "会修改远程 GitHub 仓库或议题/PR 状态，发出后不可撤回。",
       };
     }
+    case "ask_user_question":
+      return {
+        risk: "low",
+        actionType: "other",
+        title: "需要你拍板",
+        summary: truncateString(String(args.question ?? "请确认下一步选择"), 140),
+        scope: "仅回答结构化问题，不直接执行外部写操作。",
+        impact: "你的选择会回传给门人作为下一步依据。",
+      };
   }
 }
 
@@ -172,8 +181,17 @@ export function evaluatePermission(
   toolName: ToolName,
   args: Record<string, unknown>,
   mode: PermissionMode,
+  options?: { requireCommandApproval?: boolean },
 ): PermissionEvaluation {
   const details = describeToolAction(toolName, args);
+
+  if (toolName === "ask_user_question") {
+    return { decision: "ask", ...details };
+  }
+
+  if (toolName === "run_command" && options?.requireCommandApproval) {
+    return { decision: "ask", ...details };
+  }
 
   if (mode === "full_access") {
     return { decision: "allow", ...details };

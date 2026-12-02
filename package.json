@@ -9,13 +9,15 @@
   "scripts": {
     "dev": "next dev -H 127.0.0.1",
     "harness": "tsx src/harness/cli.ts serve",
+    "harness:supervised": "tsx src/harness/cli.ts supervise",
     "electron:prepare": "node scripts/prepare-electron.mjs",
     "electron:build:dir": "node scripts/prepare-electron.mjs && electron-builder --dir",
+    "electron:build:zip": "node scripts/prepare-electron.mjs && electron-builder --dir && node scripts/pack-win-zip.mjs",
     "electron:dev": "node scripts/prepare-electron.mjs --skip-next && electron .",
     "build": "next build",
     "start": "next start -H 127.0.0.1",
     "lint": "eslint",
-    "test": "node --import tsx --conditions=react-server --test src/lib/monitor-rules.test.ts src/lib/api-key.test.ts && node --import tsx --test src/harness/harness.test.ts src/harness/storage.test.ts electron/desktop.test.ts src/lib/harness/harness-ui.test.tsx src/lib/console-ui.test.tsx src/components/shell/console-nav.test.tsx src/components/projects/project-wizard.test.tsx && node --import tsx --conditions=react-server qa-scenarios.ts"
+    "test": "node --import tsx --conditions=react-server --test src/lib/monitor-rules.test.ts src/lib/api-key.test.ts && node --import tsx --test src/harness/harness.test.ts src/harness/storage.test.ts src/harness/superagent.test.ts electron/desktop.test.ts src/lib/harness/harness-ui.test.tsx src/lib/console-ui.test.tsx src/components/shell/console-nav.test.tsx src/components/projects/project-wizard.test.tsx && node --import tsx --conditions=react-server qa-scenarios.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

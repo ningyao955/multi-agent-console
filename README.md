@@ -1,91 +1,119 @@
-# 指挥台
+# 议事堂（multi-agent-console）
 
-多 Agent 指挥台（multi-agent-console）的 v0 界面。三页：任务、会话、授权。示例数据在浏览器内存里，刷新后回到初始状态。
+本地优先的多 Agent 桌面指挥台（Electron + Next.js + 本机 `127.0.0.1` Node Harness），同时兼容纯网页版部署（如 Vercel 免费版，网页版中依赖本机引擎的能力会降级提示「需桌面版」）。
 
-## 在线演示
+## 核心原则
 
-https://multi-agent-console.vercel.app
+- **零本机 CLI 接入**：不调用 `claude` / `codex` / `gemini` 等本机命令行工具；所有模型调用一律走官方或兼容 HTTP API，使用用户自行填写的密钥（BYOK）。
+- **内置工具由 Harness 自实现**：`read_file`、`list_dir`、`write_file`、`edit_file`、`run_command`、`web_fetch`、`github_api`、`delegate_task`、`ask_user_question`。
+- **密钥不离本机**：桌面版保存在 `~/.yishitang/keys.json`（纯网页版留在浏览器 `localStorage`），不上传、不打印、不写入日志、SSE 或 NDJSON。
+- **保留古风中文文案与宗门预设**：`宗主 / 子弟 / 护法 / 差事 / 批阅` 统一维护在 `src/lib/ui-terms.ts`，保留 6 个子弟预设与「加自定义子弟」流程。
 
-本项目是 BYOK：每位使用者在设置里填写自己的模型 API Key，密钥只留在自己的浏览器里。
+## 架构概览
 
-## 运行
+1. **两段进程**：
+   - 前端沿用 Next.js / React 页面，只负责发送 HTTP 命令与订阅统一 SSE 事件流（`item.started` / `request.opened` / `request.resolved` / `turn.completed`）。
+   - 本机 `127.0.0.1:3141` 运行常驻 Node Harness，承担模型工具循环（支持暂停 / 继续 / 中止）、权限代理与会话 NDJSON 落盘。
+2. **权限代理与授权分级**：
+   - 支持四级授权：`询问` / `自动接受编辑` / `代我批准` / `完全访问`，可按子弟或按会话独立配置。
+   - 高危工具（写文件、执行命令、对外写入等）先在「批阅」页弹出批阅卡，批准后执行，拒绝即停。
+   - 宗主通过 `delegate_task` 向子弟派活时自动透传授权分级，完成后回报宗主收件箱。
+3. **本地文件存储（`~/.yishitang`）**：
+   - `state.json`、`keys.json`、`meta.json`、`sessions/*.ndjson`、`workspaces/<taskId>/`、`intake-policy.json`、`thread-routes.json`、`intake-log.ndjson`、`supervisor-status.json`、`external-watchdog.ndjson`。
+   - 在「通联」页提供旧浏览器 `localStorage` 数据与密钥一键导入。
+4. **Super-agent 五项能力**：
+   - **先观察再接单**：默认处于「观察模式」，仅记录「本来会接」而不擅自开单；可在「通联」页切换为「自动接单」。
+   - **差事授权范围与结构化拍板**：自动接单的差事附带 `authorizationEnvelope`（依据规则版本、授权原因、允许上限）；需要拍板时通过 `ask_user_question` 以结构化选项卡片询问。
+   - **同话题后续消息直通**：相同 `threadKey` 的后续消息跳过规则重评，直接送入原差事。
+   - **工作目录隔离**：每张差事分配独立工作目录 `~/.yishitang/workspaces/<safeTaskId>`；在独立工作区内执行 `run_command` 即使在 `full_access` 下也强制走批阅。
+   - **外部看门狗监护**：`HarnessSupervisor` 作为独立监护进程监控 Harness 存活与运行中轮次卡死（自动重启 / 中止卡死轮次，且保留待批阅轮次不误杀），与宗门内「护法」规则巡查互不干扰。
 
-开发服务只绑定本机，不监听局域网：
+## 快速运行
+
+### 1. 桌面版（Electron）
 
 ```bash
 npm install
-npm run dev
+# 产出绿色目录版：release/win-unpacked/Yishitang.exe
+npm run electron:build:dir
+
+# 产出绿色目录版 + 便携压缩包：release/Yishitang-0.1.0-win-x64.zip
+npm run electron:build:zip
 ```
 
-浏览器打开 `http://127.0.0.1:3000`。`npm start` 同样带 `-H 127.0.0.1`。
+直接双击 `release/win-unpacked/Yishitang.exe` 即可启动桌面应用（自动拉起外部看门狗 + 本机 Harness + 内嵌 Next.js 界面服务）。
 
-## API Key
+### 2. 常驻服务模式（无头 / 常开机器）
 
-每个人在通联页填写自己的密钥。密钥只留在本浏览器的 `localStorage`（`console.userKeys.v1`），请求时放在 `X-Console-Key` 头里，服务端用完即弃，不写入磁盘、日志或响应。不要加 `NEXT_PUBLIC_` 前缀，也不要写进 `next.config` 的 `env`。
+```bash
+# 仅启动本机 Harness（默认 127.0.0.1:3141）
+npx yishitang serve
+# 或开发源码目录：
+npm run harness
 
-部署方的共享密钥默认关闭。本地开发若要让没填密钥的人使用 `.env.local` 里的密钥，必须写成下面这一行并重启开发服务（改这个开关也要重启）：
+# 带外部看门狗监护启动 Harness
+npx yishitang supervise
+# 或开发源码目录：
+npm run harness:supervised
+```
+
+### 3. 本地开发与网页版（Vercel 兼容）
+
+开发服务与生产服务默认只绑定本机 `127.0.0.1`：
+
+```bash
+npm run dev      # http://127.0.0.1:3000
+npm run build    # Next.js 生产构建（Vercel 兼容）
+npm start
+```
+
+在纯网页部署环境中，未连接本机 `127.0.0.1` Harness 的桌面独占能力（工具循环、本地文件存储、入站接单、外部监护）会自动显示「需桌面版」。
+
+## 测试与校验
+
+```bash
+npm test            # 单元测试 + 场景回归（qa-scenarios.ts）
+npx tsc --noEmit    # TypeScript 类型检查
+npm run lint        # ESLint 检查
+```
+
+## API Key 与共享密钥说明（网页部署）
+
+每位使用者在「通联」页填写自己的密钥。桌面版保存在 `~/.yishitang/keys.json`；网页版留在浏览器 `localStorage`（`console.userKeys.v1`），请求时通过 `X-Console-Key` 发送，服务端用完即弃，不写入磁盘、日志或响应。不要加 `NEXT_PUBLIC_` 前缀，也不要写进 `next.config` 的 `env`。
+
+部署方的共享密钥默认关闭。如需在受控环境中启用 `.env.local` 共享密钥，需显式配置并重启服务：
 
 ```bash
 CONSOLE_ALLOW_SHARED_KEYS=1
 ```
 
-打开共享后，任何能打开这个网址的人都在花部署方的额度。正式部署请只在明确接受这一点时设置。
-
-非本机访问还要白名单主机。`localhost` 和 `127.0.0.1` 始终允许。其他主机写在 `CONSOLE_ALLOWED_HOSTS`（逗号分隔，精确匹配）。写成 `host:port` 时按完整主机加端口匹配；不带端口时只匹配该主机的 443 端口。未设置时只允许本机。非本机必须是 HTTPS，Origin 必须是 `https://` 加该主机。
+非本机访问需通过 `CONSOLE_ALLOWED_HOSTS`（逗号分隔，HTTPS + 同源 Origin）白名单放行：
 
 ```bash
 CONSOLE_ALLOWED_HOSTS=console.example.com,console.example.com:8443
 ```
 
-用户密钥只会发往代码里写死的 OpenAI、Anthropic、DeepSeek、Google 官方地址。`CONSOLE_BASEURL_` 和 `CONSOLE_KIND_` 只影响共享密钥和自定义服务商，改不了用户密钥的目标。自定义服务商不接受浏览器里的密钥。
-
-OpenAI 兼容接口（含自定义 baseURL）：
+OpenAI 兼容接口与 Anthropic 配置示例：
 
 ```bash
 CONSOLE_KEY_OPENAI=sk-your-openai-key
-# 可省略，默认 https://api.openai.com/v1 与 openai_compatible
 CONSOLE_BASEURL_OPENAI=https://api.openai.com/v1
 CONSOLE_KIND_OPENAI=openai_compatible
 
-# 其他兼容服务必须三项都写。名字里的非字母数字会变成下划线。
 CONSOLE_KEY_DEEPSEEK=sk-your-deepseek-key
 CONSOLE_BASEURL_DEEPSEEK=https://api.deepseek.com/v1
 CONSOLE_KIND_DEEPSEEK=openai_compatible
-# 只有不支持 /models 时才显式改为 min_call
-# CONSOLE_CHECK_DEEPSEEK=min_call
-```
 
-DeepSeek 的目录默认模型是 `deepseek-flash`，也可以选 `deepseek-v4-pro`。检查按 `GET /models` 的 id 精确匹配。`deepseek-chat` 仍可作为对话接口的旧别名，但当前模型列表里没有它，重新检查会显示「该 key 下没有这个模型」。
-
-Anthropic：
-
-```bash
 CONSOLE_KEY_ANTHROPIC=sk-ant-your-anthropic-key
-# 可省略，默认 https://api.anthropic.com 与 anthropic
 CONSOLE_BASEURL_ANTHROPIC=https://api.anthropic.com
 CONSOLE_KIND_ANTHROPIC=anthropic
 ```
 
-改完 `.env.local` 后重启 `npm run dev`。打开连接页，应看到「已配置 / 未配置」。到项目里给 bot 选择该 key 下列出的 modelId（DeepSeek 用 `deepseek-flash` 或 `deepseek-v4-pro`），点重新检查。
+## 目录结构
 
-人工冒烟（自动化测试不使用真实 key）：
-
-1. 配好上面的变量并重启。
-2. 新建项目或打开已有项目，给 Watchdog 选一个该 key 下真实存在的 modelId，点重新检查，几秒内应显示可用。Trace 里有 `check`，只有 credentialRef，没有 key。
-3. 对 Watchdog 说一句进度问题。先在 Trace 看到转给负责人，再看到模型回复和 `model_call`。
-4. 给一个 api_key 子 bot 派一张任务单。回复应写成任务汇报，任务进入待质检，用户对话里没有该子 bot 的发言。
-5. 把 key 改错或删掉后重启，再刷新：对应 bot 不能派单，页面不出现 key 的任何片段。
-
-## 目录
-
-- `src/app/tasks` 任务：筛选、任务行、右侧派单抽屉
-- `src/app/sessions` 会话：线程、时间线、上下文
-- `src/app/approvals` 授权：待批 / 已处理
-- `src/lib/domain` v0 类型。后续 User、Agent、Task、Session 的领域模型放这里
-- `src/styles/tokens.css` 地面、发丝、状态色、唯一圆角
-
-派单五项（草稿提交进行前必须齐）：目标、角色、负责人、输出物、执行 Agent。
-
-## 非目标
-
-主题切换、Trace 独立页、在会话里直接批准高风险、自定义状态色。
+- `src/harness/`：本机 Harness 服务、工具实现、权限矩阵、工具循环、本地存储、入站筛选、工作区隔离与外部看门狗
+- `src/lib/harness/`：前后端共享协议、客户端传输与 UI 单测
+- `electron/` & `scripts/`：Electron 主进程、Preload 桥接、esbuild 与 `afterPack` 打包脚本
+- `bin/yishitang.mjs`：`npx yishitang serve|supervise` 独立入口
+- `src/app/` & `src/components/`：宗门、差事、议事、批阅、通联页面与组件
+- `src/lib/ui-terms.ts`：统一古风中文文案词典

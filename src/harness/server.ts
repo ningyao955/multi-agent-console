@@ -7,11 +7,15 @@ import {
   type HarnessEvent,
   type HarnessHealth,
   type HarnessStateResponse,
+  type IntakeEventInput,
+  type IntakePolicy,
   type ResolveRequestBody,
   type StartTurnRequest,
 } from "@/lib/harness/protocol";
 import type { PersistedConsole } from "@/lib/persist";
 import { HarnessRuntime, type HarnessRuntimeOptions, type HarnessSecrets } from "./agent-loop";
+import { readExternalWatchdogIncidents, readExternalWatchdogStatus } from "./external-watchdog";
+import { IntakeManager } from "./intake";
 import { checkModelWithKey } from "./llm-client";
 import { importLegacyPayload, LocalKeyStore, LocalStateStore } from "./storage";
 
@@ -24,6 +28,7 @@ export interface HarnessServerHandle {
   runtime: HarnessRuntime;
   stateStore: LocalStateStore;
   keyStore: LocalKeyStore;
+  intake: IntakeManager;
   port: number;
   url: string;
   close: () => Promise<void>;
@@ -128,6 +133,7 @@ export async function createHarnessServer(
   });
   const stateStore = new LocalStateStore(dataDir);
   const keyStore = new LocalKeyStore(dataDir);
+  const intake = new IntakeManager(dataDir);
 
   const server = http.createServer(async (req, res) => {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
@@ -152,6 +158,7 @@ export async function createHarnessServer(
           .listTurns()
           .filter((t) => t.status === "running" || t.status === "paused" || t.status === "awaiting_approval")
           .length;
+        const externalWatchdog = await readExternalWatchdogStatus(dataDir);
         const health: HarnessHealth = {
           ok: true,
           service: "yishitang-harness",
@@ -160,8 +167,54 @@ export async function createHarnessServer(
           dataDir,
           activeTurns,
           pendingRequests: runtime.listPendingRequests().length,
+          externalWatchdog,
         };
         sendJson(res, 200, health, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/intake/policy") {
+        const policy = await intake.getPolicy();
+        sendJson(res, 200, { policy }, origin);
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/intake/policy") {
+        const patch = await readJsonBody<Partial<IntakePolicy>>(req);
+        const policy = await intake.updatePolicy(patch);
+        sendJson(res, 200, { policy }, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/intake/log") {
+        const entries = await intake.readLog(100);
+        sendJson(res, 200, { entries }, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/intake/routes") {
+        const routes = await intake.listRoutes();
+        sendJson(res, 200, { routes }, origin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/intake/events") {
+        const event = await readJsonBody<IntakeEventInput>(req);
+        if (!event?.projectId || !event?.threadKey || !event?.title?.trim()) {
+          sendJson(res, 400, { error: "缺少必要参数（projectId / threadKey / title）。" }, origin);
+          return;
+        }
+        const result = await intake.processEvent(event);
+        sendJson(res, 200, result, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/watchdog/status") {
+        const [status, incidents] = await Promise.all([
+          readExternalWatchdogStatus(dataDir),
+          readExternalWatchdogIncidents(dataDir, 30),
+        ]);
+        sendJson(res, 200, { status, incidents }, origin);
         return;
       }
 
@@ -413,6 +466,7 @@ export async function createHarnessServer(
     runtime,
     stateStore,
     keyStore,
+    intake,
     port: boundPort,
     url: boundUrl,
     close: () =>
