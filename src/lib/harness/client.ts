@@ -16,6 +16,16 @@ import {
 } from "./protocol";
 import type { PersistedConsole } from "@/lib/persist";
 
+declare global {
+  interface Window {
+    __YISHITANG_DESKTOP__?: {
+      isDesktop?: boolean;
+      harnessUrl?: string;
+      platform?: string;
+    };
+  }
+}
+
 export interface HarnessClientTransport {
   isLocalHost?: () => boolean;
   probe?: () => Promise<HarnessHealth | null>;
@@ -48,6 +58,9 @@ export function setHarnessClientOverride(override: HarnessClientTransport | null
 }
 
 export function harnessBaseUrl(): string {
+  if (typeof window !== "undefined" && window.__YISHITANG_DESKTOP__?.harnessUrl) {
+    return window.__YISHITANG_DESKTOP__.harnessUrl.replace(/\/+$/, "");
+  }
   if (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_HARNESS_URL) {
     return process.env.NEXT_PUBLIC_HARNESS_URL.replace(/\/+$/, "");
   }
@@ -57,6 +70,7 @@ export function harnessBaseUrl(): string {
 export function isLocalHost(): boolean {
   if (clientOverride?.isLocalHost) return clientOverride.isLocalHost();
   if (typeof window === "undefined") return false;
+  if (window.__YISHITANG_DESKTOP__?.isDesktop) return true;
   if (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_HARNESS_URL) return true;
   const host = window.location.hostname.toLowerCase();
   return host === "127.0.0.1" || host === "localhost";

@@ -7,6 +7,7 @@ import { useConsole } from "@/lib/console-store";
 import { fetchCredentialProbe } from "@/lib/providers";
 import { initialConnectionPhase, type ConnectionPhase } from "@/lib/providers/connection-status";
 import { KeyPanel, type SharedRow } from "@/components/settings/key-panel";
+import { harnessBaseUrl } from "@/lib/harness/client";
 import type { LegacyImportResult } from "@/lib/harness/protocol";
 import {
   CLEAR_LEGACY_AFTER_IMPORT,
@@ -83,7 +84,7 @@ export function ConnectionsView() {
           {HARNESS_LABEL} <span className="t-xs muted">{HARNESS_MODERN}</span>
         </h2>
         <div className="alert-row" data-testid="harness-status-card">
-          <strong>127.0.0.1:3141</strong>
+          <strong>{harnessBaseUrl().replace(/^https?:\/\//, "")}</strong>
           <span className="t-sm" data-testid="harness-status-label">
             {HARNESS_STATUS_LABEL[harnessStatus]}
           </span>
