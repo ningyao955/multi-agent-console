@@ -293,6 +293,52 @@ export interface ExternalWatchdogStatus {
   lastIncident?: ExternalWatchdogIncident | null;
 }
 
+export interface TaskWorkspaceInfo {
+  taskId: string;
+  workspaceDir: string;
+  mode: "git_worktree" | "directory";
+  repoRoot?: string;
+  branchName?: string;
+  baseCommit?: string;
+  createdAt: string;
+}
+
+export interface GitHubPollerConfig {
+  enabled: boolean;
+  projectId: string;
+  repos: string[];
+  intervalSeconds: number;
+  includeIssues: boolean;
+  includePullRequests: boolean;
+  includeComments: boolean;
+}
+
+export interface GitHubPollerStatus {
+  config: GitHubPollerConfig;
+  running: boolean;
+  tokenPresent: boolean;
+  tokenTail: string | null;
+  lastPollAt?: string;
+  lastSuccessAt?: string;
+  lastError?: string | null;
+  totalPolls: number;
+  processedCount: number;
+  lastBatchCount: number;
+}
+
+export interface GitHubPollRunResult {
+  polledAt: string;
+  reposChecked: number;
+  fetchedItems: number;
+  processedItems: number;
+  acceptedCount: number;
+  observedCount: number;
+  followupCount: number;
+  ignoredCount: number;
+  errors: string[];
+  status: GitHubPollerStatus;
+}
+
 export function resolveEffectivePermissionMode(
   sessionMode?: PermissionMode,
   agentMode?: PermissionMode,

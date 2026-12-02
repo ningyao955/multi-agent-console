@@ -116,6 +116,10 @@ export interface Task {
   authorizationEnvelope?: AuthorizationEnvelope;
   /** Isolated workspace directory assigned to this task. */
   workspaceDir?: string;
+  /** Isolated git branch name when workspace uses git worktree. */
+  workspaceBranch?: string;
+  /** Whether the task workspace is backed by a git worktree or plain directory. */
+  workspaceMode?: "git_worktree" | "directory";
   /** Source conversation/issue/PR key for direct follow-up routing. */
   sourceThreadKey?: string;
 }

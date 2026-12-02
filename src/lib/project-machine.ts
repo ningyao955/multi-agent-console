@@ -1992,6 +1992,73 @@ function applyHarnessEvent<T extends MachineState>(state: T, event: HarnessEvent
       return next;
     }
 
+    if (event.itemKind === "status") {
+      const wsDir = typeof event.payload?.workspaceDir === "string" ? event.payload.workspaceDir : undefined;
+      const wsBranch =
+        typeof event.payload?.workspaceBranch === "string" ? event.payload.workspaceBranch : undefined;
+      const wsMode =
+        event.payload?.workspaceMode === "git_worktree" || event.payload?.workspaceMode === "directory"
+          ? event.payload.workspaceMode
+          : undefined;
+      if (event.taskId && wsDir) {
+        next = {
+          ...next,
+          tasks: next.tasks.map((task) =>
+            task.id === event.taskId
+              ? {
+                  ...task,
+                  workspaceDir: wsDir,
+                  ...(wsBranch ? { workspaceBranch: wsBranch } : {}),
+                  ...(wsMode ? { workspaceMode: wsMode } : {}),
+                  updatedAt: event.at,
+                }
+              : task,
+          ),
+        };
+      }
+      const intakeDecision = event.payload?.intakeDecision;
+      if (intakeDecision === "accept" && event.payload?.route && event.payload?.event) {
+        const route = event.payload.route as {
+          taskId: string;
+          sessionId: string;
+          threadKey: string;
+        };
+        const ev = event.payload.event as {
+          projectId: string;
+          title: string;
+          body: string;
+          author: string;
+        };
+        const envelope = event.payload.authorizationEnvelope as AuthorizationEnvelope | undefined;
+        if (route.taskId && route.sessionId && ev.projectId && envelope) {
+          next = applyProjectAction(next, {
+            type: "accept-intake-task",
+            projectId: ev.projectId,
+            taskId: route.taskId,
+            sessionId: route.sessionId,
+            title: ev.title,
+            body: ev.body,
+            author: ev.author,
+            sourceThreadKey: route.threadKey,
+            authorizationEnvelope: envelope,
+            at: event.at,
+          });
+        }
+      } else if (intakeDecision === "followup_direct" && event.payload?.route && event.payload?.event) {
+        const route = event.payload.route as { sessionId: string };
+        const ev = event.payload.event as { title: string; body: string; author: string };
+        if (route.sessionId) {
+          next = applyProjectAction(next, {
+            type: "append-followup-message",
+            sessionId: route.sessionId,
+            author: ev.author,
+            body: `${ev.title}\n\n${ev.body}`,
+            at: event.at,
+          });
+        }
+      }
+    }
+
     if (event.itemKind === "tool_call" || event.itemKind === "delegation") {
       const traceId = `htrace-${event.id}`;
       if (!next.traces.some((t) => t.id === traceId)) {

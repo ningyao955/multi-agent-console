@@ -4,6 +4,9 @@ import {
   DEFAULT_HARNESS_URL,
   type ExternalWatchdogIncident,
   type ExternalWatchdogStatus,
+  type GitHubPollRunResult,
+  type GitHubPollerConfig,
+  type GitHubPollerStatus,
   type HarnessEvent,
   type HarnessHealth,
   type HarnessKeyTailMap,
@@ -19,6 +22,7 @@ import {
   type ResolveRequestBody,
   type StartTurnRequest,
   type StartTurnResponse,
+  type TaskWorkspaceInfo,
   type ThreadRouteEntry,
 } from "./protocol";
 import type { PersistedConsole } from "@/lib/persist";
@@ -65,6 +69,11 @@ export interface HarnessClientTransport {
     status: ExternalWatchdogStatus;
     incidents: ExternalWatchdogIncident[];
   } | null>;
+  fetchGitHubPollerStatus?: () => Promise<GitHubPollerStatus | null>;
+  updateGitHubPollerConfig?: (patch: Partial<GitHubPollerConfig>) => Promise<GitHubPollerStatus | null>;
+  triggerGitHubPollNow?: () => Promise<GitHubPollRunResult | null>;
+  fetchTaskWorkspaces?: () => Promise<TaskWorkspaceInfo[]>;
+  deleteTaskWorkspace?: (taskId: string) => Promise<boolean>;
 }
 
 let clientOverride: HarnessClientTransport | null = null;
@@ -483,5 +492,78 @@ export async function fetchExternalWatchdogStatus(): Promise<{
     };
   } catch {
     return null;
+  }
+}
+
+export async function fetchGitHubPollerStatus(): Promise<GitHubPollerStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchGitHubPollerStatus) return clientOverride.fetchGitHubPollerStatus();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/poller`, { method: "GET" });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: GitHubPollerStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateGitHubPollerConfig(
+  patch: Partial<GitHubPollerConfig>,
+): Promise<GitHubPollerStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.updateGitHubPollerConfig) return clientOverride.updateGitHubPollerConfig(patch);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/poller`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: GitHubPollerStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerGitHubPollNow(): Promise<GitHubPollRunResult | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.triggerGitHubPollNow) return clientOverride.triggerGitHubPollNow();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/intake/poller/poll-now`, {
+      method: "POST",
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as GitHubPollRunResult;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchTaskWorkspaces(): Promise<TaskWorkspaceInfo[]> {
+  if (!isLocalHost()) return [];
+  if (clientOverride?.fetchTaskWorkspaces) return clientOverride.fetchTaskWorkspaces();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/workspaces`, { method: "GET" });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { workspaces?: TaskWorkspaceInfo[] };
+    return Array.isArray(body.workspaces) ? body.workspaces : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteTaskWorkspace(taskId: string): Promise<boolean> {
+  if (!isLocalHost()) return false;
+  if (clientOverride?.deleteTaskWorkspace) return clientOverride.deleteTaskWorkspace(taskId);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/workspaces/${encodeURIComponent(taskId)}`,
+      { method: "DELETE" },
+    );
+    return response.ok;
+  } catch {
+    return false;
   }
 }
