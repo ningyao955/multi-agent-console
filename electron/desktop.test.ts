@@ -17,6 +17,7 @@ import {
   normalizeVersion,
   parseGitHubReleasePayload,
 } from "../src/lib/harness/updater";
+import { createPortableZip } from "../scripts/pack-win-zip.mjs";
 
 test("electron runtime helpers parse harness URL, allocate free ports, and resolve packaged/dev paths", async () => {
   assert.equal(
@@ -207,4 +208,49 @@ test("updater semver comparison and GitHub latest release parser handle version 
     releaseUrl: "https://github.com/ningyao955/multi-agent-console/releases/tag/v0.3.0",
   });
   assert.equal(parseGitHubReleasePayload({ tag_name: "not-semver" }), null);
+});
+
+test("createPortableZip produces a Windows Explorer compatible zip without leading ./ entries", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "yishitang-zip-"));
+  const srcDir = path.join(tmpDir, "unpacked");
+  const zipPath = path.join(tmpDir, "portable.zip");
+
+  try {
+    await mkdir(path.join(srcDir, "resources", "app"), { recursive: true });
+    await writeFile(path.join(srcDir, "Yishitang.exe"), "dummy-exe", "utf8");
+    await writeFile(path.join(srcDir, "resources", "app", "test.txt"), "hello", "utf8");
+
+    createPortableZip(srcDir, zipPath);
+    assert.equal(existsSync(zipPath), true);
+
+    if (process.platform === "win32") {
+      const inspectScript = [
+        "param([string]$zip)",
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+        "$z = [System.IO.Compression.ZipFile]::OpenRead($zip)",
+        "$entries = @($z.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' })",
+        "$z.Dispose()",
+        "$sh = New-Object -ComObject Shell.Application",
+        "$ns = $sh.NameSpace($zip)",
+        "$shellCount = if ($null -eq $ns) { -1 } else { $ns.Items().Count }",
+        "[pscustomobject]@{ entries = $entries; shellCount = $shellCount } | ConvertTo-Json -Compress",
+      ].join("; ");
+      const raw = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", `& { ${inspectScript} }`, zipPath],
+        { encoding: "utf8" },
+      );
+      const parsed = JSON.parse(raw.trim()) as { entries: string[]; shellCount: number };
+      assert.equal(parsed.entries.includes("Yishitang.exe"), true);
+      assert.equal(parsed.entries.includes("resources/app/test.txt"), true);
+      assert.equal(
+        parsed.entries.some((e) => e === "./" || e.startsWith("./")),
+        false,
+        "zip entries must not start with ./",
+      );
+      assert.ok(parsed.shellCount >= 2, `expected Shell.Application item count >= 2, got ${parsed.shellCount}`);
+    }
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 });
