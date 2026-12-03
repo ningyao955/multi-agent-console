@@ -138,6 +138,7 @@ export function SessionsView({ projectId }: { projectId: string }) {
   const [sending, setSending] = useState(false);
   const [externalWatchdog, setExternalWatchdog] = useState<ExternalWatchdogStatus | null>(null);
   const leadInputRef = useRef<HTMLTextAreaElement>(null);
+  const chatFeedRef = useRef<HTMLDivElement>(null);
 
   const project = state.projects.find((item) => item.id === projectId);
   const projectAgents = state.agents.filter((item) => item.projectId === projectId);
@@ -210,6 +211,23 @@ export function SessionsView({ projectId }: { projectId: string }) {
   const watchdogOffline = Boolean(project?.watchdog.enabled && isBotOffline(watchdog));
   const watchdogUnreachable = Boolean(project?.watchdog.enabled && isConsoleUnreachable(watchdog));
   const watchdogChatClosed = !project?.watchdog.enabled || watchdogOffline || watchdogUnreachable;
+
+  useEffect(() => {
+    const el = chatFeedRef.current;
+    if (!el) return;
+    if (effectiveRole.kind === "lead" || effectiveRole.kind === "watchdog") {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      el.scrollTop = 0;
+    }
+  }, [
+    hydrated,
+    effectiveRole.kind,
+    threadMessages.length,
+    sessionEvents.length,
+    chatPendingAuths.length,
+    watchdogMsgs.length,
+  ]);
 
   async function handleSendLead() {
     if (!session || !draft.trim() || !isHarnessReady || sending) return;
@@ -703,7 +721,7 @@ export function SessionsView({ projectId }: { projectId: string }) {
           </div>
         </header>
 
-        <div className="grok-chat-feed">
+        <div className="grok-chat-feed" ref={chatFeedRef} data-testid="chat-feed-scroll">
           <div className="grok-chat-feed-inner">
             {effectiveRole.kind === "lead" ? (
               <>
