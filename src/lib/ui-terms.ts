@@ -251,6 +251,15 @@ export const WORKTREE_TITLE = "隔离工作区与分支";
 export const WORKTREE_MODERN = "Git Worktree";
 export const WORKTREE_NOTE = "主工作区为 Git 仓库时，每笔差事自动检出独立 git worktree 分支；非 Git 目录自动回退为独立隔离目录。";
 
+export const APP_UPDATE_TITLE = "软件更新";
+export const APP_UPDATE_MODERN = "Auto Update";
+export const APP_UPDATE_NOTE = "桌面版启动时自动检查 GitHub Releases 新版本；升级时本机 ~/.yishitang 中的宗门、记录与密钥全部保留。";
+export const APP_UPDATE_CHECK_BTN = "检查更新";
+export const APP_UPDATE_NOW_BTN = "立即更新";
+export const APP_UPDATE_RESTART_BTN = "立即重启更新";
+export const APP_UPDATE_OPEN_PAGE_BTN = "前往下载新版";
+export const APP_UPDATE_LATER_BTN = "稍后再说";
+
 export const ROLES_SIDEBAR_TITLE = "职位";
 export const ROLE_GROUP_CORE = "中枢";
 export const ROLE_GROUP_WORKERS = "子弟";

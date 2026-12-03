@@ -38,6 +38,17 @@ import type {
   ThreadRouteEntry,
 } from "@/lib/harness/protocol";
 import {
+  getDesktopUpdaterBridge,
+  type DesktopUpdateState,
+} from "@/lib/harness/updater";
+import {
+  APP_UPDATE_CHECK_BTN,
+  APP_UPDATE_MODERN,
+  APP_UPDATE_NOTE,
+  APP_UPDATE_NOW_BTN,
+  APP_UPDATE_OPEN_PAGE_BTN,
+  APP_UPDATE_RESTART_BTN,
+  APP_UPDATE_TITLE,
   CLEAR_LEGACY_AFTER_IMPORT,
   DESKTOP_REQUIRED,
   EXTERNAL_WATCHDOG_MODERN,
@@ -119,6 +130,7 @@ export function ConnectionsView() {
   const [lastPollSummary, setLastPollSummary] = useState<GitHubPollRunResult | null>(null);
   const [workspaces, setWorkspaces] = useState<TaskWorkspaceInfo[]>([]);
   const [refreshingWorkspaces, setRefreshingWorkspaces] = useState(false);
+  const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
 
   const harnessStatus = state.harnessStatus ?? "checking";
 
@@ -162,6 +174,22 @@ export function ConnectionsView() {
       cancelled = true;
     };
   }, [harnessStatus]);
+
+  useEffect(() => {
+    const bridge = getDesktopUpdaterBridge();
+    if (!bridge) return;
+    let cancelled = false;
+    void bridge.getState().then((initial) => {
+      if (!cancelled) setUpdateState(initial);
+    });
+    const unsubscribe = bridge.onStateChange((next) => {
+      if (!cancelled) setUpdateState(next);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   if (!hydrated) {
     return (
@@ -726,6 +754,90 @@ export function ConnectionsView() {
           <div className="alert-row">
             <strong>{DESKTOP_REQUIRED}</strong>
             <span className="t-sm muted">连接本机引擎后可查看和清理每笔差事的独立 Git Worktree 分支工作区。</span>
+          </div>
+        )}
+      </section>
+
+      <section className="project-section" aria-labelledby="app-update-title" data-testid="app-update-section">
+        <h2 id="app-update-title" className="t-md">
+          {APP_UPDATE_TITLE} <span className="t-xs muted">{APP_UPDATE_MODERN}</span>
+        </h2>
+        {updateState ? (
+          <div className="alert-row" data-testid="app-update-card">
+            <strong className="mono">v{updateState.currentVersion}</strong>
+            <span className="t-sm" data-testid="app-update-status">
+              {updateState.phase === "checking"
+                ? "正在检查新版本…"
+                : updateState.phase === "available"
+                  ? `发现新版本 v${updateState.latestVersion ?? ""}`
+                  : updateState.phase === "downloading"
+                    ? `正在下载新版本 v${updateState.latestVersion ?? ""}（${Math.round(updateState.downloadPercent ?? 0)}%）`
+                    : updateState.phase === "downloaded"
+                      ? `新版本 v${updateState.latestVersion ?? ""} 已下载完成，重启即可更新`
+                      : updateState.phase === "up_to_date"
+                        ? "当前已是最新版本"
+                        : updateState.phase === "error"
+                          ? `检查更新失败：${updateState.error ?? "网络异常"}`
+                          : "已就绪（启动时自动检查更新）"}
+            </span>
+            <span className="t-sm muted">{APP_UPDATE_NOTE}</span>
+            <div className="inline-actions">
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="check-updates-btn"
+                disabled={updateState.phase === "checking" || updateState.phase === "downloading"}
+                onClick={() => {
+                  const bridge = getDesktopUpdaterBridge();
+                  if (bridge) void bridge.checkNow();
+                }}
+              >
+                {updateState.phase === "checking" ? "检查中…" : APP_UPDATE_CHECK_BTN}
+              </Button>
+              {updateState.phase === "available" ? (
+                <Button
+                  type="button"
+                  data-testid="connections-update-now-btn"
+                  onClick={() => {
+                    const bridge = getDesktopUpdaterBridge();
+                    if (!bridge) return;
+                    if (updateState.canAutoInstall) void bridge.download();
+                    else void bridge.openReleasePage();
+                  }}
+                >
+                  {updateState.canAutoInstall ? APP_UPDATE_NOW_BTN : APP_UPDATE_OPEN_PAGE_BTN}
+                </Button>
+              ) : null}
+              {updateState.phase === "downloaded" ? (
+                <Button
+                  type="button"
+                  data-testid="connections-restart-update-btn"
+                  onClick={() => {
+                    void getDesktopUpdaterBridge()?.installNow();
+                  }}
+                >
+                  {APP_UPDATE_RESTART_BTN}
+                </Button>
+              ) : null}
+              {updateState.phase === "error" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    void getDesktopUpdaterBridge()?.openReleasePage();
+                  }}
+                >
+                  {APP_UPDATE_OPEN_PAGE_BTN}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <div className="alert-row" data-testid="app-update-web-card">
+            <strong>{DESKTOP_REQUIRED}</strong>
+            <span className="t-sm muted">
+              桌面版支持启动自动检测新版本与一键重启升级；网页版刷新浏览器即自动使用最新版本。
+            </span>
           </div>
         )}
       </section>

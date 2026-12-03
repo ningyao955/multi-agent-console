@@ -12,6 +12,11 @@ import {
   resolveAppPaths,
   waitForHttpReady,
 } from "./runtime-helpers";
+import {
+  isNewerVersion,
+  normalizeVersion,
+  parseGitHubReleasePayload,
+} from "../src/lib/harness/updater";
 
 test("electron runtime helpers parse harness URL, allocate free ports, and resolve packaged/dev paths", async () => {
   assert.equal(
@@ -178,4 +183,28 @@ test("afterPack hook preserves next-standalone server and node_modules in Electr
     await rm(tmpProj, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     await rm(tmpOut, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+});
+
+test("updater semver comparison and GitHub latest release parser handle version transitions cleanly", () => {
+  assert.equal(normalizeVersion("v0.2.0"), "0.2.0");
+  assert.equal(isNewerVersion("0.2.0", "0.1.0"), true);
+  assert.equal(isNewerVersion("v0.1.1", "0.1.0"), true);
+  assert.equal(isNewerVersion("0.2.0", "0.2.0"), false);
+  assert.equal(isNewerVersion("0.1.9", "0.2.0"), false);
+  assert.equal(isNewerVersion("0.2.0", "0.2.0-beta.1"), true);
+  assert.equal(isNewerVersion("0.2.0-beta.1", "0.2.0"), false);
+
+  const parsed = parseGitHubReleasePayload({
+    tag_name: "v0.3.0",
+    name: "议事堂 v0.3.0",
+    body: "新增自动更新",
+    html_url: "https://github.com/ningyao955/multi-agent-console/releases/tag/v0.3.0",
+  });
+  assert.deepEqual(parsed, {
+    version: "0.3.0",
+    releaseName: "议事堂 v0.3.0",
+    releaseNotes: "新增自动更新",
+    releaseUrl: "https://github.com/ningyao955/multi-agent-console/releases/tag/v0.3.0",
+  });
+  assert.equal(parseGitHubReleasePayload({ tag_name: "not-semver" }), null);
 });

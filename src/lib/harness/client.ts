@@ -26,6 +26,7 @@ import {
   type ThreadRouteEntry,
 } from "./protocol";
 import type { PersistedConsole } from "@/lib/persist";
+import type { DesktopUpdaterBridge } from "./updater";
 
 declare global {
   interface Window {
@@ -33,6 +34,7 @@ declare global {
       isDesktop?: boolean;
       harnessUrl?: string;
       platform?: string;
+      updater?: DesktopUpdaterBridge;
     };
   }
 }
