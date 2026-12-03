@@ -8,6 +8,7 @@ import { ArrowLeft } from "lucide-react";
 import { STATUS_LABEL } from "@/lib/domain";
 import type { AuthRequest, Project, Task } from "@/lib/domain";
 import { useConsole } from "@/lib/console-store";
+import { UpdateBanner } from "@/components/shell/update-banner";
 import {
   APPROVAL,
   APPROVAL_MODERN,
@@ -765,6 +766,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       <Suspense fallback={<StaticHeader />}>
         <DynamicHeader />
       </Suspense>
+      <UpdateBanner />
       <main id="content" className="console-main">
         {children}
       </main>

@@ -9,12 +9,26 @@ files:
   - package.json
 afterPack: scripts/after-pack.cjs
 asar: false
+compression: normal
+publish:
+  - provider: github
+    owner: ningyao955
+    repo: multi-agent-console
 win:
   target:
-    - dir
+    - target: nsis
+      arch:
+        - x64
   executableName: Yishitang
   artifactName: Yishitang-${version}-${os}-${arch}.${ext}
   signAndEditExecutable: false
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  artifactName: Yishitang-Setup-${version}.${ext}
 mac:
   target:
     - dir

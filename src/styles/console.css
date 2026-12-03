@@ -1551,6 +1551,94 @@ select {
   grid-template-columns: 244px minmax(280px, 1fr) minmax(540px, 56vw);
 }
 
+.console:has(.update-banner) .grok-workspace {
+  height: calc(100dvh - 98px);
+}
+
+.update-banner {
+  position: relative;
+  z-index: 19;
+  min-height: 46px;
+  padding: 6px clamp(16px, 3vw, 32px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: linear-gradient(90deg, rgba(24, 42, 56, 0.96), rgba(16, 26, 35, 0.96));
+  border-bottom: 1px solid color-mix(in srgb, var(--action) 42%, var(--hair));
+  color: var(--ink);
+}
+
+.update-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.update-banner-icon {
+  flex: none;
+  color: var(--action);
+}
+
+.update-banner-icon.is-ready {
+  color: var(--status-done);
+}
+
+.update-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.update-progress-track {
+  display: inline-block;
+  width: 140px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--action), var(--status-done));
+  transition: width 180ms ease-out;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.update-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hair);
+  background: transparent;
+  color: var(--soft);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color var(--transition-ui), color var(--transition-ui);
+}
+
+.update-dismiss-btn:hover {
+  background: var(--hover-ink);
+  color: var(--ink);
+}
+
 .grok-mobile-switch {
   display: none;
   gap: 8px;

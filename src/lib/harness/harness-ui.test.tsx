@@ -8,6 +8,7 @@ import { setProviderTransport } from "../providers";
 import { STORAGE_KEY, snapshotForStorage } from "../persist";
 import { USER_KEYS_STORAGE } from "../user-keys";
 import { setHarnessClientOverride } from "./client";
+import { setDesktopUpdaterOverride, type DesktopUpdateState } from "./updater";
 import { DESKTOP_REQUIRED, IMPORT_LEGACY_BTN, IMPORT_LEGACY_DONE } from "../ui-terms";
 
 const require = createRequire(import.meta.url);
@@ -1043,6 +1044,134 @@ test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker rol
     assert.equal(projectCardLink.getAttribute("href"), `/projects/${demoProjectId}/sessions`);
   } finally {
     await React.act(async () => root.unmount());
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});
+
+test("Desktop UpdateBanner and ConnectionsView guide users through check, download, and restart-to-update", async () => {
+  const dom = installDom("http://127.0.0.1:3000/settings/connections");
+  setProviderTransport(
+    async () =>
+      new Response(
+        JSON.stringify({
+          providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+            provider,
+            sharedAvailable: true,
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+  setHarnessClientOverride({
+    isLocalHost: () => false,
+  });
+
+  let currentState: DesktopUpdateState = {
+    phase: "up_to_date",
+    currentVersion: "0.2.0",
+    latestVersion: "0.2.0",
+    canAutoInstall: true,
+  };
+  const listeners = new Set<(state: DesktopUpdateState) => void>();
+  let installCalls = 0;
+
+  function emit(next: DesktopUpdateState) {
+    currentState = next;
+    for (const cb of listeners) cb(next);
+  }
+
+  setDesktopUpdaterOverride({
+    getState: async () => currentState,
+    checkNow: async () => {
+      emit({
+        phase: "available",
+        currentVersion: "0.2.0",
+        latestVersion: "0.3.0",
+        releaseUrl: "https://github.com/ningyao955/multi-agent-console/releases/tag/v0.3.0",
+        canAutoInstall: true,
+      });
+      return currentState;
+    },
+    download: async () => {
+      emit({
+        phase: "downloading",
+        currentVersion: "0.2.0",
+        latestVersion: "0.3.0",
+        downloadPercent: 55,
+        canAutoInstall: true,
+      });
+      emit({
+        phase: "downloaded",
+        currentVersion: "0.2.0",
+        latestVersion: "0.3.0",
+        downloadPercent: 100,
+        canAutoInstall: true,
+      });
+      return currentState;
+    },
+    installNow: async () => {
+      installCalls += 1;
+      return true;
+    },
+    openReleasePage: async () => true,
+    onStateChange: (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider } = await import("../console-store");
+  const { UpdateBanner } = await import("../../components/shell/update-banner");
+  const { ConnectionsView } = await import("../../components/settings/connections-view");
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <UpdateBanner />
+            <ConnectionsView />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    assert.equal(dom.window.document.querySelector("[data-testid='desktop-update-banner']"), null);
+    assert.match(
+      dom.window.document.querySelector("[data-testid='app-update-status']")?.textContent ?? "",
+      /当前已是最新版本/,
+    );
+
+    const checkBtn = dom.window.document.querySelector("[data-testid='check-updates-btn']");
+    assert.ok(checkBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      checkBtn.click();
+    });
+
+    const banner = dom.window.document.querySelector("[data-testid='desktop-update-banner']");
+    assert.ok(banner);
+    assert.match(banner.textContent ?? "", /发现新版本 v0\.3\.0/);
+
+    const updateBtn = dom.window.document.querySelector("[data-testid='update-banner-action']");
+    assert.ok(updateBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      updateBtn.click();
+    });
+
+    const restartBtn = dom.window.document.querySelector("[data-testid='update-banner-restart']");
+    assert.ok(restartBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      restartBtn.click();
+    });
+    assert.equal(installCalls, 1);
+  } finally {
+    await React.act(async () => root.unmount());
+    setDesktopUpdaterOverride(null);
     setHarnessClientOverride(null);
     setProviderTransport(null);
     dom.window.close();
