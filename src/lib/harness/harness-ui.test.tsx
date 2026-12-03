@@ -914,6 +914,7 @@ test("Grok two-pane SessionsView switches between Lead, Watchdog, and Worker rol
 
     assert.ok(dom.window.document.querySelector("[data-testid='roles-sidebar']"));
     assert.ok(dom.window.document.querySelector("[data-testid='chat-stage']"));
+    assert.ok(dom.window.document.querySelector("[data-testid='chat-feed-scroll']"));
     assert.ok(dom.window.document.querySelector("[data-testid='role-item-lead']"));
     assert.ok(dom.window.document.querySelector("[data-testid='role-item-watchdog']"));
     assert.match(

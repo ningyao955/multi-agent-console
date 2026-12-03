@@ -1523,10 +1523,23 @@ select {
   gap: 6px;
 }
 
-/* Grok Bot two-pane workspace (Left Roles · Right Chat) */
+/* Grok Bot three-pane workspace (Left Roles · Center Pure Chat · Right Progress Mind Map) */
+.console:has(.grok-workspace) {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
+
+.console:has(.grok-workspace) .header {
+  flex: none;
+}
+
 .console:has(.grok-workspace) .console-main {
+  flex: 1 1 0;
+  min-height: 0;
   padding: 0;
   max-width: none;
+  overflow: hidden;
 }
 
 .console:has(.grok-workspace) .bar {
@@ -1534,11 +1547,13 @@ select {
 }
 
 .grok-workspace {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
-  height: calc(100dvh - 52px);
+  height: 100%;
+  max-height: 100%;
   display: grid;
   grid-template-columns: 272px minmax(0, 1fr) 44px;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   position: relative;
 }
@@ -1549,10 +1564,6 @@ select {
 
 .grok-workspace[data-progress-wide="true"] {
   grid-template-columns: 244px minmax(280px, 1fr) minmax(540px, 56vw);
-}
-
-.console:has(.update-banner) .grok-workspace {
-  height: calc(100dvh - 98px);
 }
 
 .update-banner {
@@ -1650,7 +1661,9 @@ select {
 .grok-roles-rail {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
   background: var(--g-panel);
   border-right: 1px solid var(--hair);
 }
@@ -1876,8 +1889,10 @@ select {
 .grok-chat-stage {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--g-app);
 }
 
@@ -1919,10 +1934,39 @@ select {
 }
 
 .grok-chat-feed {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   padding: 20px;
+}
+
+.grok-chat-feed::-webkit-scrollbar,
+.grok-roles-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.grok-chat-feed::-webkit-scrollbar-track,
+.grok-roles-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.grok-chat-feed::-webkit-scrollbar-thumb,
+.grok-roles-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.grok-chat-feed::-webkit-scrollbar-thumb:hover,
+.grok-roles-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 .grok-chat-feed-inner {
@@ -2175,8 +2219,10 @@ select {
 .grok-progress-sidebar {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--g-panel);
   border-left: 1px solid var(--hair);
 }
@@ -2602,7 +2648,7 @@ select {
   .grok-workspace[data-progress-wide="true"] {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);
-    height: calc(100dvh - 52px);
+    height: 100%;
   }
   .grok-mobile-switch {
     display: flex;
