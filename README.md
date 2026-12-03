@@ -2,6 +2,15 @@
 
 本地优先的多 Agent 桌面指挥台（Electron + Next.js + 本机 `127.0.0.1` Node Harness），同时兼容纯网页版部署（如 Vercel 免费版，网页版中依赖本机引擎的能力会降级提示「需桌面版」）。
 
+## 快速下载（Windows 桌面版，免解压）
+
+- **推荐直接下载安装版（免解压、支持应用内自动更新）**：[下载 Yishitang-Setup-0.2.1.exe](https://github.com/ningyao955/multi-agent-console/releases/download/v0.2.1/Yishitang-Setup-0.2.1.exe)
+- **查看全部版本 / 绿色解压版**：[Releases 最新版本页](https://github.com/ningyao955/multi-agent-console/releases/latest)
+
+1. 下载 `.exe` 后直接双击安装（无需管理员权限，无需解压；首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」）。
+2. 打开软件点顶部「通联」，填入你自己的模型 API Key（DeepSeek / OpenAI / Anthropic / Google），数据与密钥只保存在本机 `~/.yishitang`。
+3. 后续发布新版本时，软件顶部会自动弹出更新提示，点击即可一键升级并保留全部本地数据。
+
 ## 核心原则
 
 - **零本机 CLI 接入**：不调用 `claude` / `codex` / `gemini` 等本机命令行工具；所有模型调用一律走官方或兼容 HTTP API，使用用户自行填写的密钥（BYOK）。
