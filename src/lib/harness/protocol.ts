@@ -27,6 +27,7 @@ export type ToolName =
   | "github_api"
   | "delegate_task"
   | "dispatch_parallel_plan"
+  | "merge_dag_branches"
   | "ask_user_question"
   | "budget_override";
 

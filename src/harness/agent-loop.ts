@@ -1063,6 +1063,19 @@ export class HarnessRuntime {
           continue;
         }
 
+        if (call.name === "merge_dag_branches") {
+          const dagId = String(call.arguments.dagId ?? "").trim();
+          const merged = dagId ? await this.dag.mergeRun(dagId) : null;
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            name: call.name,
+            content: merged?.mergeResult?.message ?? `未找到可合并的并行计划 ${dagId || "（空）"}。`,
+            isError: !merged?.mergeResult?.ok,
+          });
+          continue;
+        }
+
         const sandboxConfig = await this.sandbox.getConfig();
         const result = await executeBuiltinTool(call.name, call.arguments, {
           workspaceRoot: params.workspaceRoot,
@@ -1312,7 +1325,8 @@ export class HarnessRuntime {
       taskId: params.request.taskId,
       title: String(callArgs.title ?? "并行子弟协作计划").trim(),
       maxConcurrency: typeof callArgs.maxConcurrency === "number" ? callArgs.maxConcurrency : 3,
-      autoMerge: callArgs.autoMerge !== false,
+      // Default to false: leave isolated worktree branches for review unless explicitly requested AND approved.
+      autoMerge: callArgs.autoMerge === true,
       nodes,
     };
 
@@ -1425,6 +1439,44 @@ export class HarnessRuntime {
           };
         },
         params.record.controller.signal,
+        {
+          beforeMerge: async ({ dagId, branches, repoRoot }) => {
+            const targetIntegrationBranch = `yishitang/dag-${dagId}`;
+            const approval = await this.waitForApproval({
+              record: params.record,
+              sessionId: leadSessionId,
+              projectId: params.request.projectId,
+              agentId: lead.id,
+              taskId: params.request.taskId,
+              toolName: "merge_dag_branches",
+              toolCallId: `${params.toolCallId}:merge`,
+              args: {
+                dagId,
+                branches,
+                targetIntegrationBranch,
+                repoRoot,
+              },
+              permissionMode: inheritedMode,
+              ephemeralSecretList,
+            });
+            if ("cancelled" in approval) {
+              return { approved: false, reason: "本轮执行已中止，未合并子弟分支。" };
+            }
+            if (approval.decision === "approved") {
+              return { approved: true };
+            }
+            if (approval.decision === "scope_changed") {
+              return {
+                approved: false,
+                reason: `用户调整了合并范围（${approval.scope ?? "未填"}），已跳过自动合并，分支已保留：${branches.join(", ")}。`,
+              };
+            }
+            return {
+              approved: false,
+              reason: `用户已驳回分支合并，已保留 ${branches.length} 条子弟分支供人工核对：${branches.join(", ")}。`,
+            };
+          },
+        },
       );
 
       const lines = [

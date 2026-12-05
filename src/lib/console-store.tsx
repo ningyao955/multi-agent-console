@@ -63,6 +63,7 @@ import {
 import { tasksAwaitingInvoke } from "./project-machine";
 import {
   clearAllUserKeys,
+  clearUserKey,
   readAllUserKeySecrets,
   userKeyCount,
 } from "./user-keys";
@@ -548,6 +549,15 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (sync.pending && sync.pending.length > 0) {
         dispatch({ type: "sync-harness-pending", requests: sync.pending });
       }
+      if (sync.tails) {
+        setLocalKeyTails(sync.tails);
+        // Purge any redundant plaintext copies in browser localStorage for keys already safely stored in Harness.
+        for (const [provider, entry] of Object.entries(sync.tails)) {
+          if (entry?.present) {
+            clearUserKey(provider);
+          }
+        }
+      }
       if (sync.remoteState) {
         if (sync.remoteState.dataDir) setHarnessDataDir(sync.remoteState.dataDir);
         setStorageMeta(sync.remoteState.meta);
@@ -556,10 +566,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           if (coerced) dispatch({ type: "hydrate", snapshot: coerced });
         }
         setLegacyImportAvailable(
-          hasLegacyBrowserData() && !sync.remoteState.meta?.importedLegacyAt,
+          (hasLegacyBrowserData() && !sync.remoteState.meta?.importedLegacyAt) ||
+            userKeyCount() > 0,
         );
       }
-      if (sync.tails) setLocalKeyTails(sync.tails);
     },
     [],
   );
@@ -814,7 +824,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   );
 
   const importLegacyData = useCallback(
-    async (clearBrowserAfter = false): Promise<LegacyImportResult | null> => {
+    async (clearBrowserAfter = true): Promise<LegacyImportResult | null> => {
       const legacySnapshot = loadPersisted(initialState);
       const legacyKeys = readAllUserKeySecrets();
       const result = await importLegacyToHarness({
@@ -832,13 +842,18 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       }));
       setLegacyImportAvailable(false);
       await refreshKeyTails();
-      if (clearBrowserAfter && typeof window !== "undefined") {
-        try {
-          window.localStorage.removeItem(STORAGE_KEY);
-        } catch {
-          // Ignore storage lock
+      if (typeof window !== "undefined") {
+        // Always wipe plaintext browser keys once safely migrated into encrypted ~/.yishitang/keys.json.
+        if (clearBrowserAfter || result.importedKeyCount > 0) {
+          clearAllUserKeys();
         }
-        clearAllUserKeys();
+        if (clearBrowserAfter) {
+          try {
+            window.localStorage.removeItem(STORAGE_KEY);
+          } catch {
+            // Ignore storage lock
+          }
+        }
       }
       return result;
     },
@@ -886,6 +901,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     ],
   );
   return <ConsoleContext value={value}>{children}</ConsoleContext>;
+}
+
+export function useOptionalConsole() {
+  return useContext(ConsoleContext);
 }
 
 export function useConsole() {

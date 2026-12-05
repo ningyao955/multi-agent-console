@@ -24,7 +24,7 @@ import { restoreConsole } from "./restore";
 import { driftNeedles, evaluateMonitors } from "./monitors/evaluate";
 import { coercePersisted } from "./persist";
 import { applyProjectAction, autoScan, type MachineState } from "./project-machine";
-import { checkBindingSync } from "./providers";
+import { checkBindingSync, saveApiKey } from "./providers";
 
 function demoState(): MachineState {
   return {
@@ -111,7 +111,8 @@ test("dropping a bot blocks its running tasks and does not change the model", ()
   assert.equal(updated?.model?.provider, lead.model.provider);
 });
 
-test("a card recheck after a missing_cli drill does not restore the bot", () => {
+test("a card recheck after a dropped api_key ref does not restore the bot until recovered", () => {
+  saveApiKey("anthropic", "sk-ant-monitor-rule-9999");
   const base = demoState();
   const state = {
     ...base,
@@ -120,10 +121,10 @@ test("a card recheck after a missing_cli drill does not restore the bot", () => 
         ? {
             ...agent,
             model: {
-              provider: "claude",
+              provider: "anthropic",
               modelId: "claude-sonnet",
-              channel: "cli" as const,
-              credentialRef: "cli:claude:agent-exec",
+              channel: "api_key" as const,
+              credentialRef: "key:anthropic",
               availability: "ok" as const,
               checkedAt: "2026-11-13T00:00:00.000Z",
               checkError: null,
@@ -138,7 +139,7 @@ test("a card recheck after a missing_cli drill does not restore the bot", () => 
   assert.ok(drill);
   const dropped = applyProjectAction(state, { type: "apply-availability", ...drill });
   const down = dropped.agents.find((agent) => agent.id === "agent-exec");
-  assert.equal(down?.model?.availability, "missing_cli");
+  assert.equal(down?.model?.availability, "missing_key");
   const checked = planRecheckAgent(down!, "2026-11-13T03:01:00.000Z");
   assert.ok(checked);
   assert.notEqual(checked.availability, "ok");
@@ -147,7 +148,7 @@ test("a card recheck after a missing_cli drill does not restore the bot", () => 
     agentId: down!.id,
     ...checked,
   });
-  assert.equal(rechecked.agents.find((agent) => agent.id === "agent-exec")?.model?.availability, "missing_cli");
+  assert.equal(rechecked.agents.find((agent) => agent.id === "agent-exec")?.model?.availability, "missing_key");
   const repaired = planRecover(down!, "2026-11-13T03:02:00.000Z");
   assert.equal(repaired?.availability, "ok");
 });
@@ -233,32 +234,47 @@ test("three refreshes while a worker is down do not add alerts or Watchdog lines
   );
 });
 
-function cliFixtureState(): MachineState {
+function apiFixtureState(): MachineState {
+  saveApiKey("anthropic", "sk-ant-fixture-9999");
+  saveApiKey("openai", "sk-openai-fixture-9999");
   const base = demoState();
   return {
     ...base,
     agents: base.agents.map((agent) =>
-      agent.id === "agent-exec" || agent.id === "agent-watchdog"
+      agent.id === "agent-exec"
         ? {
             ...agent,
             model: {
-              provider: "claude",
+              provider: "anthropic",
               modelId: "claude-sonnet",
-              channel: "cli" as const,
-              credentialRef: `cli:claude:${agent.id}`,
+              channel: "api_key" as const,
+              credentialRef: "key:anthropic",
               availability: "ok" as const,
               checkedAt: "2026-11-13T00:00:00.000Z",
               checkError: null,
             },
           }
-        : agent,
+        : agent.id === "agent-watchdog"
+          ? {
+              ...agent,
+              model: {
+                provider: "openai",
+                modelId: "gpt-4.1",
+                channel: "api_key" as const,
+                credentialRef: "key:openai",
+                availability: "ok" as const,
+                checkedAt: "2026-11-13T00:00:00.000Z",
+                checkError: null,
+              },
+            }
+          : agent,
     ),
   };
 }
 
 test("drop, recover, and drop again records two error events", () => {
   for (const id of ["agent-exec", "agent-watchdog"] as const) {
-    const state = cliFixtureState();
+    const state = apiFixtureState();
     const bot = state.agents.find((agent) => agent.id === id);
     assert.ok(bot);
     const first = planDropAgent(bot, state.agents, "2026-11-13T03:00:00.000Z");
@@ -289,7 +305,7 @@ function clearDrops(state: MachineState) {
 }
 
 test("a refresh that restores the dependency but leaves the bot blocked adds nothing", () => {
-  const state = cliFixtureState();
+  const state = apiFixtureState();
   clearDrops(state);
   const worker = state.agents.find((agent) => agent.id === "agent-exec");
   assert.ok(worker);
@@ -297,8 +313,17 @@ test("a refresh that restores the dependency but leaves the bot blocked adds not
   assert.ok(plan);
   const dropped = applyProjectAction(state, { type: "apply-availability", ...plan });
   const baseline = applyProjectAction({ ...dropped, notice: null }, { type: "scan-all-quiet" });
-  planRecover(worker, "2026-11-13T04:00:00.000Z");
-  const refreshed = restoreConsole({ ...baseline, notice: null }, { ...baseline, version: 1, notice: null });
+  const restoredModelSnapshot = {
+    ...baseline,
+    version: 1,
+    notice: null,
+    agents: baseline.agents.map((agent) =>
+      agent.id === "agent-exec" && agent.model
+        ? { ...agent, model: { ...agent.model, availability: "ok" as const } }
+        : agent,
+    ),
+  };
+  const refreshed = restoreConsole({ ...baseline, notice: null }, restoredModelSnapshot);
   const scanned = applyProjectAction(refreshed, { type: "scan-all-quiet" });
   const bot = scanned.agents.find((agent) => agent.id === "agent-exec");
   assert.equal(bot?.model?.availability, "ok");
@@ -417,7 +442,7 @@ test("old timestamped dedupe keys collapse to one key per bot", () => {
 });
 
 test("Watchdog recovery is recorded by the monitor", () => {
-  const state = cliFixtureState();
+  const state = apiFixtureState();
   const watchdog = state.agents.find((agent) => agent.id === "agent-watchdog");
   assert.ok(watchdog);
   const down = planDropAgent(watchdog, state.agents, "2026-11-13T03:00:00.000Z");

@@ -103,7 +103,7 @@ export function ConnectionsView() {
   } = useConsole();
   const [phase, setPhase] = useState<ConnectionPhase>(initialConnectionPhase);
   const [shared, setShared] = useState<SharedRow[]>([]);
-  const [clearAfter, setClearAfter] = useState(false);
+  const [clearAfter, setClearAfter] = useState(true);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<LegacyImportResult | null>(null);
   const [policy, setPolicy] = useState<IntakePolicy | null>(null);
@@ -389,6 +389,7 @@ export function ConnectionsView() {
                 <label className="switch-row">
                   <input
                     type="checkbox"
+                    data-testid="clear-legacy-checkbox"
                     checked={clearAfter}
                     onChange={(event) => setClearAfter(event.target.checked)}
                   />

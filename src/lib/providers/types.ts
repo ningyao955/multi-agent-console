@@ -31,8 +31,7 @@ export interface CheckInput {
 
 /**
  * Detection and invocation sit behind this interface.
- * The in-test build ships a mock. A real adapter would shell out to local CLIs
- * and call vendor APIs without putting secrets on the project.
+ * All providers run over HTTP API with BYOK keys; local CLI execution is not used.
  */
 export interface TokenUsage {
   inputTokens: number;
@@ -76,8 +75,6 @@ export interface ProviderAdapter {
   invoke(request: InvokeRequest): Promise<InvokeResult>;
   saveApiKey(provider: string, secret: string): CredentialView;
   credentialViews(): CredentialView[];
-  uninstallCli(provider: string): void;
-  installCli(provider: string): void;
   /** Marks one credential ref down. Other bots keep their own refs. */
   markRefDown(credentialRef: string): void;
   restoreRef(credentialRef: string): void;

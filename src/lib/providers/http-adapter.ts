@@ -3,7 +3,7 @@ import { readUserKeySecret } from "@/lib/user-keys";
 import { RECHECK } from "@/lib/ui-terms";
 import { classifyUserKey, isOfficialProvider } from "./official";
 import { ERROR_TEXT, errorMessage } from "./errors";
-import { checkBindingSync, createMockAdapter, defaultCredentialRef } from "./mock-adapter";
+import { checkBindingSync, createCatalogVaultAdapter, defaultCredentialRef } from "./mock-adapter";
 import type {
   CatalogItem,
   CheckInput,
@@ -13,7 +13,7 @@ import type {
   ProviderAdapter,
 } from "./types";
 
-const mock = createMockAdapter();
+const catalogVault = createCatalogVaultAdapter();
 
 export type Transport = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -55,7 +55,7 @@ function setupHint(provider: string, ready: boolean): string {
 }
 
 function apiViews(): CredentialView[] {
-  const listed = mock
+  const listed = catalogVault
     .credentialViews()
     .filter((item) => item.channel === "api_key")
     .map((item) => {
@@ -99,7 +99,7 @@ function unreachable(input: CheckInput, now: string): ModelBinding {
 
 const httpAdapter: ProviderAdapter = {
   listCatalog(): CatalogItem[] {
-    const listed = mock.listCatalog().map((item) => {
+    const listed = catalogVault.listCatalog().map((item) => {
       if (item.channel !== "api_key") return item;
       const ready = configured.get(item.credentialRef) === true;
       return {
@@ -239,31 +239,24 @@ const httpAdapter: ProviderAdapter = {
   },
 
   saveApiKey() {
-    return apiViews()[0] ?? mock.credentialViews()[0]!;
+    return apiViews()[0] ?? catalogVault.credentialViews()[0]!;
   },
 
   credentialViews() {
-    const cli = mock.credentialViews().filter((item) => item.channel === "cli");
-    return [...cli, ...apiViews()];
+    return apiViews();
   },
 
-  uninstallCli(provider: string) {
-    mock.uninstallCli(provider);
-  },
-  installCli(provider: string) {
-    mock.installCli(provider);
-  },
   markRefDown(credentialRef: string) {
-    mock.markRefDown(credentialRef);
+    catalogVault.markRefDown(credentialRef);
   },
   restoreRef(credentialRef: string) {
-    mock.restoreRef(credentialRef);
+    catalogVault.restoreRef(credentialRef);
   },
   revokeKey(credentialRef: string) {
-    mock.revokeKey(credentialRef);
+    catalogVault.revokeKey(credentialRef);
   },
   projectDataLeaksSecret(data: unknown) {
-    return mock.projectDataLeaksSecret(data);
+    return catalogVault.projectDataLeaksSecret(data);
   },
 };
 

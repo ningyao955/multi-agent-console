@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { Agent } from "@/lib/domain";
 import { useConsole } from "@/lib/console-store";
+import { checkHarnessProviderModel } from "@/lib/harness/client";
 import { checkModel, listCatalog, takeCheckUsage } from "@/lib/providers";
 import { modelSwitchChoices } from "@/lib/providers/model-switch";
 import { presentError } from "@/lib/providers/errors";
@@ -28,7 +29,7 @@ export function AgentModelStatus({ agent }: { agent: Agent }) {
 }
 
 export function ModelSwitch({ agent }: { agent: Agent }) {
-  const { dispatch } = useConsole();
+  const { state, dispatch } = useConsole();
   const choices = modelSwitchChoices(listCatalog(), agent.model);
   const broken = agent.model?.availability !== "ok" || agent.runtime === "blocked";
   const [open, setOpen] = useState(broken);
@@ -45,15 +46,20 @@ export function ModelSwitch({ agent }: { agent: Agent }) {
             const item = choices.find((entry) => choiceKey(entry) === choice);
             if (!item || item.modelId.trim().length === 0) return;
             setPending(true);
-            void checkModel(
-              {
-                provider: item.provider,
-                modelId: item.modelId,
-                channel: item.channel,
-                credentialRef: item.credentialRef,
-              },
-              new Date().toISOString(),
-            )
+            const now = new Date().toISOString();
+            const checkPromise =
+              state.harnessStatus === "connected" && item.channel === "api_key"
+                ? checkHarnessProviderModel(item.provider, item.modelId, now)
+                : checkModel(
+                    {
+                      provider: item.provider,
+                      modelId: item.modelId,
+                      channel: item.channel,
+                      credentialRef: item.credentialRef,
+                    },
+                    now,
+                  );
+            void checkPromise
               .then((binding) => {
                 dispatch({
                   type: "set-agent-model",

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -48,6 +49,11 @@ import {
   CHANGE_SCOPE,
   DELEGATE_VIA_LEAD,
   DESKTOP_REQUIRED,
+  FULL_ACCESS_BANNER_TEXT,
+  FULL_ACCESS_CONFIRM_BTN,
+  FULL_ACCESS_CONFIRM_DESC,
+  FULL_ACCESS_CONFIRM_TITLE,
+  FULL_ACCESS_EXIT_BTN,
   HARNESS_DESKTOP_HINT,
   HARNESS_STATUS_LABEL,
   INLINE_APPROVALS_TITLE,
@@ -194,6 +200,11 @@ export function SessionsView({ projectId }: { projectId: string }) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [externalWatchdog, setExternalWatchdog] = useState<ExternalWatchdogStatus | null>(null);
+  const [pendingFullAccess, setPendingFullAccess] = useState<
+    | { target: "session"; id: string; label: string }
+    | { target: "agent"; id: string; label: string }
+    | null
+  >(null);
   const leadInputRef = useRef<HTMLTextAreaElement>(null);
   const chatFeedRef = useRef<HTMLDivElement>(null);
 
@@ -695,10 +706,20 @@ export function SessionsView({ projectId }: { projectId: string }) {
                   title={PERMISSION_MODE_HINT[effectivePerm]}
                   onChange={(event) => {
                     if (!session) return;
+                    const nextMode = event.target.value as PermissionMode;
+                    if (nextMode === "full_access" && effectivePerm !== "full_access") {
+                      setPendingFullAccess({
+                        target: "session",
+                        id: session.id,
+                        label: displayAgentName(lead?.name) || LEAD,
+                      });
+                      return;
+                    }
+                    setPendingFullAccess(null);
                     dispatch({
                       type: "set-session-permission-mode",
                       sessionId: session.id,
-                      permissionMode: event.target.value as PermissionMode,
+                      permissionMode: nextMode,
                     });
                   }}
                 >
@@ -769,15 +790,26 @@ export function SessionsView({ projectId }: { projectId: string }) {
             ) : activeWorker ? (
               <select
                 aria-label={`${displayAgentName(activeWorker.name)} 授权分级`}
+                data-testid={`worker-permission-select-${activeWorker.id}`}
                 className="console-control"
                 value={activeWorker.permissionMode ?? "ask"}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const nextMode = event.target.value as PermissionMode;
+                  if (nextMode === "full_access" && (activeWorker.permissionMode ?? "ask") !== "full_access") {
+                    setPendingFullAccess({
+                      target: "agent",
+                      id: activeWorker.id,
+                      label: displayAgentName(activeWorker.name),
+                    });
+                    return;
+                  }
+                  setPendingFullAccess(null);
                   dispatch({
                     type: "set-agent-permission-mode",
                     agentId: activeWorker.id,
-                    permissionMode: event.target.value as PermissionMode,
-                  })
-                }
+                    permissionMode: nextMode,
+                  });
+                }}
               >
                 {PERMISSION_MODES.map((mode) => (
                   <option key={mode} value={mode}>
@@ -788,6 +820,96 @@ export function SessionsView({ projectId }: { projectId: string }) {
             ) : null}
           </div>
         </header>
+
+        {pendingFullAccess ? (
+          <div
+            className="full-access-confirm"
+            role="alertdialog"
+            aria-label={FULL_ACCESS_CONFIRM_TITLE}
+            data-testid="full-access-confirm-bar"
+          >
+            <div className="full-access-copy">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <div>
+                <strong className="t-sm">
+                  {FULL_ACCESS_CONFIRM_TITLE}（{pendingFullAccess.label}）
+                </strong>
+                <p className="t-xs">{FULL_ACCESS_CONFIRM_DESC}</p>
+              </div>
+            </div>
+            <div className="inline-actions">
+              <Button
+                type="button"
+                variant="destructive"
+                data-testid="confirm-full-access-btn"
+                onClick={() => {
+                  if (pendingFullAccess.target === "session") {
+                    dispatch({
+                      type: "set-session-permission-mode",
+                      sessionId: pendingFullAccess.id,
+                      permissionMode: "full_access",
+                    });
+                  } else {
+                    dispatch({
+                      type: "set-agent-permission-mode",
+                      agentId: pendingFullAccess.id,
+                      permissionMode: "full_access",
+                    });
+                  }
+                  setPendingFullAccess(null);
+                }}
+              >
+                {FULL_ACCESS_CONFIRM_BTN}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="cancel-full-access-btn"
+                onClick={() => setPendingFullAccess(null)}
+              >
+                取消
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {(effectiveRole.kind === "lead" && effectivePerm === "full_access") ||
+        (effectiveRole.kind === "worker" && activeWorker?.permissionMode === "full_access") ? (
+          <div
+            className="full-access-banner"
+            role="status"
+            data-testid="full-access-warning-banner"
+          >
+            <div className="full-access-copy">
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span className="t-xs">
+                <strong>高危模式已开启</strong> · {FULL_ACCESS_BANNER_TEXT}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="exit-full-access-btn"
+              onClick={() => {
+                if (effectiveRole.kind === "lead" && session) {
+                  dispatch({
+                    type: "set-session-permission-mode",
+                    sessionId: session.id,
+                    permissionMode: "ask",
+                  });
+                } else if (effectiveRole.kind === "worker" && activeWorker) {
+                  dispatch({
+                    type: "set-agent-permission-mode",
+                    agentId: activeWorker.id,
+                    permissionMode: "ask",
+                  });
+                }
+              }}
+            >
+              {FULL_ACCESS_EXIT_BTN}
+            </Button>
+          </div>
+        ) : null}
 
         <div className="grok-chat-feed" ref={chatFeedRef} data-testid="chat-feed-scroll">
           <div className="grok-chat-feed-inner">

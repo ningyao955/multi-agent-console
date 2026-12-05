@@ -7,7 +7,12 @@ import { useConsole } from "@/lib/console-store";
 import { keyCardView } from "@/lib/key-status-copy";
 import { OFFICIAL_PROVIDERS } from "@/lib/providers/official";
 import { checkModel, firstListedModel, takeCheckUsage } from "@/lib/providers";
-import { clearHarnessKeys, deleteHarnessKey, saveHarnessKey } from "@/lib/harness/client";
+import {
+  checkHarnessProviderModel,
+  clearHarnessKeys,
+  deleteHarnessKey,
+  saveHarnessKey,
+} from "@/lib/harness/client";
 import {
   KEY_BROWSER_NOTE,
   KEY_CANCEL,
@@ -152,13 +157,21 @@ export function KeyPanel({ shared, reachable }: { shared: SharedRow[]; reachable
           if (event.target === dialogRef.current) setConfirm(null);
         }}
       >
-        <h2 className="t-lg">{confirm.mode === "all" ? "清除本浏览器里的全部密钥？" : `清除 ${LABELS[confirm.providers[0] ?? ""] ?? ""} 密钥？`}</h2>
+        <h2 className="t-lg">
+          {confirm.mode === "all"
+            ? state.harnessStatus === "connected"
+              ? "清除本机加密库里的全部密钥？"
+              : "清除本浏览器里的全部密钥？"
+            : `清除 ${LABELS[confirm.providers[0] ?? ""] ?? ""} 密钥？`}
+        </h2>
         <p className="confirm-copy">
           {confirm.mode === "all"
             ? `共 ${confirm.providers.length} 把：${confirm.providers.map((item) => LABELS[item] ?? item).join("、")}。清除后需要重填才能调用真实模型。`
             : shared.find((row) => row.provider === confirm.providers[0])?.sharedAvailable
-              ? "只清除本浏览器里存的这一把，不影响别人。清除后改用部署方的共享额度。"
-              : `只清除本浏览器里存的这一把，不影响别人。清除后，用 ${LABELS[confirm.providers[0] ?? ""] ?? ""} 模型的门人会显示缺密钥，直到你重填。`}
+              ? state.harnessStatus === "connected"
+                ? "只清除本机加密存储里的这一把，不影响别人。清除后改用部署方的共享额度。"
+                : "只清除本浏览器里存的这一把，不影响别人。清除后改用部署方的共享额度。"
+              : `${state.harnessStatus === "connected" ? "只清除本机加密存储里的这一把" : "只清除本浏览器里存的这一把"}，不影响别人。清除后，用 ${LABELS[confirm.providers[0] ?? ""] ?? ""} 模型的门人会显示缺密钥，直到你重填。`}
         </p>
         <div className="confirm-actions">
           <Button type="button" variant="outline" data-testid="key-clear-dismiss" onClick={() => setConfirm(null)}>
@@ -250,28 +263,36 @@ function KeyCard({
     return () => window.clearTimeout(timer);
   }, [provider, token]);
 
-  function runCheck(nextModelId: string) {
+  function runCheck(nextModelId: string, assumeStored = false) {
     run.current?.abort();
     const controller = new AbortController();
     run.current = controller;
     const typed = nextModelId.trim() || firstListedModel(provider);
     const started = epoch;
+    const useHarness = state.harnessStatus === "connected";
     setCheck({ checking: true, modelId: typed, epoch: started });
     void (async () => {
       try {
-        const binding = await checkModel(
-          { provider, modelId: typed, channel: "api_key", credentialRef: `key:${provider}` },
-          new Date().toISOString(),
-          controller.signal,
-        );
+        const now = new Date().toISOString();
+        const binding = useHarness
+          ? await checkHarnessProviderModel(provider, typed, now, controller.signal)
+          : await checkModel(
+              { provider, modelId: typed, channel: "api_key", credentialRef: `key:${provider}` },
+              now,
+              controller.signal,
+            );
         if (controller.signal.aborted || run.current !== controller) return;
+        const hasStored =
+          assumeStored ||
+          userKeyToken(provider) !== "absent" ||
+          localEntry?.present === true;
         const code = binding.availability === "ok" ? "ok" : binding.checkError?.code;
         const sourceNow = binding.keySource === "user" || binding.keySource === "shared"
           ? binding.keySource
-          : userKeyToken(provider) === "absent" && sharedAvailable ? "shared" : "user";
+          : !hasStored && sharedAvailable ? "shared" : "user";
         const judged = keyCardView({
           keySource: sourceNow,
-          stored: sourceNow === "user" && userKeyToken(provider) !== "absent",
+          stored: sourceNow === "user" && hasStored,
           sharedAvailable,
           reachable,
           code,
@@ -313,7 +334,11 @@ function KeyCard({
         }
       } catch {
         if (controller.signal.aborted) return;
-        const failedSource = userKeyToken(provider) === "absent" && sharedAvailable ? "shared" : "user";
+        const hasStored =
+          assumeStored ||
+          userKeyToken(provider) !== "absent" ||
+          localEntry?.present === true;
+        const failedSource = !hasStored && sharedAvailable ? "shared" : "user";
         setCheck((current) => current.epoch !== started ? current : { checking: false, code: "network", httpStatus: null, modelId: typed, keySource: failedSource, epoch: started });
       }
     })();
@@ -384,14 +409,20 @@ function KeyCard({
           </div>
           <Button type="button" variant="outline" data-testid={`key-save-${provider}`} disabled={draft.trim().length === 0} onClick={() => {
             const secret = draft;
-            saveUserKey(provider, secret);
-            if (state.harnessStatus === "connected") {
-              void saveHarnessKey(provider, secret).then(() => refreshKeyTails());
-            }
             setDraft("");
             setReplacing(false);
             setCheck({ checking: false });
-            runCheck(modelId);
+            if (state.harnessStatus === "connected") {
+              // Desktop/local harness mode: store encrypted in ~/.yishitang/keys.json only;
+              // never write a plaintext duplicate into browser localStorage.
+              clearUserKey(provider);
+              void saveHarnessKey(provider, secret)
+                .then(() => refreshKeyTails())
+                .then(() => runCheck(modelId, true));
+            } else {
+              saveUserKey(provider, secret);
+              runCheck(modelId, true);
+            }
           }}>
             {KEY_SAVE}
           </Button>

@@ -1,5 +1,5 @@
-import { readUserKeySecret } from "@/lib/user-keys";
-import { OFFICIAL_PROVIDERS } from "@/lib/providers/official";
+import type { ModelBinding } from "@/lib/domain/project";
+import { ERROR_TEXT } from "@/lib/providers/errors";
 import {
   DEFAULT_HARNESS_URL,
   type BudgetPolicy,
@@ -68,6 +68,12 @@ export interface HarnessClientTransport {
   saveKey?: (provider: string, secret: string) => Promise<{ present: boolean; tail: string | null } | null>;
   deleteKey?: (provider: string) => Promise<boolean>;
   clearKeys?: () => Promise<boolean>;
+  checkProviderModel?: (
+    provider: string,
+    modelId: string,
+    now: string,
+    signal?: AbortSignal,
+  ) => Promise<ModelBinding>;
   importLegacy?: (payload: {
     snapshot?: PersistedConsole | null;
     keys?: Record<string, string>;
@@ -96,6 +102,7 @@ export interface HarnessClientTransport {
   addMemory?: (projectId: string, input: CreateMemoryInput) => Promise<MemoryEntry | null>;
   deleteMemory?: (projectId: string, entryId: string) => Promise<boolean>;
   fetchDagRuns?: (projectId?: string) => Promise<DagRunState[]>;
+  mergeDagRun?: (dagId: string) => Promise<DagRunState | null>;
   fetchCiHealerStatus?: () => Promise<CiHealerStatus | null>;
   updateCiHealerConfig?: (patch: Partial<CiHealerConfig>) => Promise<CiHealerStatus | null>;
   triggerCiHealerPollNow?: () => Promise<CiHealPollResult | null>;
@@ -127,34 +134,6 @@ export function isLocalHost(): boolean {
   if (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_HARNESS_URL) return true;
   const host = window.location.hostname.toLowerCase();
   return host === "127.0.0.1" || host === "localhost";
-}
-
-function encodeKeysMapBase64(keys: Record<string, string>): string {
-  const json = JSON.stringify(keys);
-  if (typeof TextEncoder !== "undefined" && typeof btoa !== "undefined") {
-    const bytes = new TextEncoder().encode(json);
-    let bin = "";
-    for (const byte of bytes) bin += String.fromCharCode(byte);
-    return btoa(bin);
-  }
-  return Buffer.from(json, "utf8").toString("base64");
-}
-
-function buildKeyHeaders(primaryProvider: string): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const primary = readUserKeySecret(primaryProvider);
-  if (primary) {
-    headers["X-Console-Key"] = primary;
-  }
-  const map: Record<string, string> = {};
-  for (const provider of OFFICIAL_PROVIDERS) {
-    const secret = readUserKeySecret(provider);
-    if (secret) map[provider] = secret;
-  }
-  if (Object.keys(map).length > 0) {
-    headers["X-Console-Keys-Map"] = encodeKeysMapBase64(map);
-  }
-  return headers;
 }
 
 export async function probeHarness(): Promise<{ status: HarnessStatus; health: HarnessHealth | null }> {
@@ -193,11 +172,12 @@ export async function fetchPendingHarnessRequests(): Promise<PendingApprovalItem
 
 export async function startHarnessTurn(request: StartTurnRequest): Promise<StartTurnResponse> {
   if (clientOverride?.startTurn) return clientOverride.startTurn(request);
+  // Desktop/local harness resolves secrets directly from encrypted ~/.yishitang/keys.json.
+  // Never read or forward plaintext keys from browser localStorage.
   const response = await fetch(`${harnessBaseUrl()}/turns`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...buildKeyHeaders(request.agent.model.provider),
     },
     body: JSON.stringify(request),
   });
@@ -402,6 +382,17 @@ export async function clearHarnessKeys(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function encodeKeysMapBase64(keys: Record<string, string>): string {
+  const json = JSON.stringify(keys);
+  if (typeof TextEncoder !== "undefined" && typeof btoa !== "undefined") {
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    for (const byte of bytes) bin += String.fromCharCode(byte);
+    return btoa(bin);
+  }
+  return Buffer.from(json, "utf8").toString("base64");
 }
 
 export async function importLegacyToHarness(payload: {
@@ -811,6 +802,82 @@ export async function updateSandboxConfig(
     if (!response.ok) return null;
     const body = (await response.json()) as { status?: SandboxStatus };
     return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkHarnessProviderModel(
+  provider: string,
+  modelId: string,
+  now: string,
+  signal?: AbortSignal,
+): Promise<ModelBinding> {
+  const credentialRef = `key:${provider}`;
+  if (clientOverride?.checkProviderModel) {
+    return clientOverride.checkProviderModel(provider, modelId, now, signal);
+  }
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/providers/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, modelId }),
+      signal,
+    });
+    const body = (await response.json().catch(() => null)) as {
+      availability?: ModelBinding["availability"];
+      checkError?: ModelBinding["checkError"];
+      latencyMs?: number;
+    } | null;
+    if (!response.ok && response.status >= 500) {
+      return {
+        provider,
+        modelId,
+        channel: "api_key",
+        credentialRef,
+        availability: "unverified",
+        checkedAt: now,
+        checkError: body?.checkError ?? { code: "server_error", message: ERROR_TEXT.server_error, httpStatus: null },
+        checkLatencyMs: body?.latencyMs,
+        keySource: "user",
+      };
+    }
+    const availability = body?.availability ?? "unverified";
+    return {
+      provider,
+      modelId,
+      channel: "api_key",
+      credentialRef,
+      availability,
+      checkedAt: now,
+      checkError: availability === "ok" ? null : (body?.checkError ?? null),
+      checkLatencyMs: body?.latencyMs,
+      keySource: "user",
+    };
+  } catch {
+    return {
+      provider,
+      modelId,
+      channel: "api_key",
+      credentialRef,
+      availability: "unverified",
+      checkedAt: now,
+      checkError: { code: "network", message: ERROR_TEXT.network, httpStatus: null },
+      keySource: "user",
+    };
+  }
+}
+
+export async function mergeDagRun(dagId: string): Promise<DagRunState | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.mergeDagRun) return clientOverride.mergeDagRun(dagId);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/dag/${encodeURIComponent(dagId)}/merge`, {
+      method: "POST",
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { run?: DagRunState };
+    return body.run ?? null;
   } catch {
     return null;
   }
