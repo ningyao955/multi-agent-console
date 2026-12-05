@@ -4,10 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Bot,
   ChevronLeft,
   ChevronRight,
-  Crown,
   FileText,
   GitBranch,
   GitFork,
@@ -15,7 +13,6 @@ import {
   Maximize2,
   Minimize2,
   Send,
-  Shield,
   Sparkles,
   Terminal,
   Wrench,
@@ -86,6 +83,64 @@ type MobilePane = "roles" | "chat" | "progress";
 async function loadWatchdogStatus(): Promise<ExternalWatchdogStatus | null> {
   const data = await fetchExternalWatchdogStatus();
   return data?.status ?? null;
+}
+
+type AvatarTone =
+  | "coral"
+  | "orange"
+  | "cocoa"
+  | "cobalt"
+  | "magenta"
+  | "emerald"
+  | "vermilion"
+  | "indigo"
+  | "teal";
+
+const WORKER_TONE_CYCLE: AvatarTone[] = [
+  "cocoa",
+  "cobalt",
+  "magenta",
+  "emerald",
+  "vermilion",
+  "indigo",
+  "teal",
+];
+
+function workerAvatarTone(worker: Agent | null | undefined, index: number): AvatarTone {
+  const hint = `${worker?.name ?? ""} ${worker?.duty ?? ""} ${worker?.role ?? ""}`;
+  if (hint.includes("代码") || hint.includes("研发") || hint.includes("开发")) return "cocoa";
+  if (hint.includes("视觉") || hint.includes("设计") || hint.includes("界面")) return "cobalt";
+  if (hint.includes("写作") || hint.includes("文案") || hint.includes("编辑")) return "magenta";
+  if (hint.includes("调研") || hint.includes("研究") || hint.includes("分析")) return "emerald";
+  if (hint.includes("市场") || hint.includes("运营") || hint.includes("推广")) return "vermilion";
+  if (hint.includes("质检") || hint.includes("审") || hint.includes("测试")) return "indigo";
+  return WORKER_TONE_CYCLE[index % WORKER_TONE_CYCLE.length] ?? "cobalt";
+}
+
+function RoleAvatar({
+  tone,
+  shape = "drop",
+  size = 34,
+}: {
+  tone: AvatarTone;
+  shape?: "drop" | "blob" | "pill" | "gem";
+  size?: number;
+}) {
+  const paths: Record<"drop" | "blob" | "pill" | "gem", string> = {
+    drop: "M17.5 3.2C23.8 3.2 31.2 12.6 31.8 20.4C32.4 27.6 26.8 32.8 18 32.8C9.2 32.8 4.2 27.9 4.2 20.6C4.2 13.5 11.2 3.2 17.5 3.2Z",
+    blob: "M12.2 4.4C18.8 2.8 28.6 6.8 31.4 15.6C33.8 23.4 27.8 32.4 18.4 32.4C9.4 32.4 3.6 26.2 4.4 17.6C5.1 10.6 7.4 5.6 12.2 4.4Z",
+    pill: "M18 3.6C26.4 3.6 32.4 9.8 32.4 18.2C32.4 26.6 26.4 32.4 18 32.4C9.6 32.4 3.6 26.6 3.6 18.2C3.6 9.8 9.6 3.6 18 3.6Z",
+    gem: "M17.8 3.6C24.6 3.6 31.8 9.4 32 17.8C32.2 25.8 26.2 32.4 17.8 32.4C9.6 32.4 4.2 26.6 4 18.4C3.8 10.4 11 3.6 17.8 3.6Z",
+  };
+  return (
+    <span className={`grok-role-avatar is-${tone}`} style={{ width: size, height: size }} aria-hidden="true">
+      <svg viewBox="0 0 36 36" width={size} height={size} focusable="false">
+        <path d={paths[shape]} fill="currentColor" />
+        <rect x="13.4" y="15.2" width="2.5" height="6.2" rx="1.25" fill="#ffffff" />
+        <rect x="20.1" y="15.2" width="2.5" height="6.2" rx="1.25" fill="#ffffff" />
+      </svg>
+    </span>
+  );
 }
 
 function roleStatusTone(agent: Agent | undefined, busy = false): "busy" | "ok" | "warn" {
@@ -177,10 +232,11 @@ export function SessionsView({ projectId }: { projectId: string }) {
     };
   }, [harnessStatus]);
 
-  const activeWorker =
+  const activeWorkerIndex =
     selectedRole.kind === "worker"
-      ? workers.find((worker) => worker.id === selectedRole.agentId) ?? null
-      : null;
+      ? workers.findIndex((worker) => worker.id === selectedRole.agentId)
+      : -1;
+  const activeWorker = activeWorkerIndex >= 0 ? workers[activeWorkerIndex] ?? null : null;
   const effectiveRole: RoleSelection =
     selectedRole.kind === "worker" && !activeWorker ? { kind: "lead" } : selectedRole;
 
@@ -206,6 +262,21 @@ export function SessionsView({ projectId }: { projectId: string }) {
         )
         .at(-1) ?? null
     : null;
+
+  const lastLeadMsg = threadMessages.at(-1);
+  const leadPreview = activeTurn
+    ? "对话办理中…"
+    : lastLeadMsg
+      ? lastLeadMsg.kind === "report"
+        ? lastLeadMsg.conclusion
+        : lastLeadMsg.body
+      : lead?.duty || LEAD_DUTY;
+  const lastWatchdogMsg = watchdogMsgs.at(-1);
+  const watchdogPreview = !project?.watchdog.enabled
+    ? "巡查已关闭"
+    : unreadAlerts.length > 0
+      ? unreadAlerts[0]?.message || WATCHDOG_DUTY
+      : lastWatchdogMsg?.body || WATCHDOG_DUTY;
 
   const effectivePerm = session?.permissionMode ?? lead?.permissionMode ?? "ask";
   const watchdogOffline = Boolean(project?.watchdog.enabled && isBotOffline(watchdog));
@@ -396,17 +467,13 @@ export function SessionsView({ projectId }: { projectId: string }) {
               aria-current={effectiveRole.kind === "lead" ? "true" : undefined}
               onClick={() => selectRole({ kind: "lead" })}
             >
-              <span className="grok-role-icon is-lead">
-                <Crown size={15} aria-hidden="true" />
-              </span>
+              <RoleAvatar tone="coral" shape="blob" size={34} />
               <span className="grok-role-meta">
                 <span className="grok-role-title-row">
                   <strong className="truncate-1">{displayAgentName(lead?.name) || LEAD}</strong>
                   <span className="grok-role-tag">{LEAD}</span>
                 </span>
-                <span className="t-xs muted truncate-1">
-                  {activeTurn ? "对话办理中…" : lead?.duty || LEAD_DUTY}
-                </span>
+                <span className="grok-role-preview truncate-1">{leadPreview}</span>
               </span>
               <span className="grok-role-right">
                 {pendingAuths.length > 0 ? (
@@ -428,17 +495,13 @@ export function SessionsView({ projectId }: { projectId: string }) {
               aria-current={effectiveRole.kind === "watchdog" ? "true" : undefined}
               onClick={() => selectRole({ kind: "watchdog" })}
             >
-              <span className="grok-role-icon is-watchdog">
-                <Shield size={15} aria-hidden="true" />
-              </span>
+              <RoleAvatar tone="orange" shape="drop" size={34} />
               <span className="grok-role-meta">
                 <span className="grok-role-title-row">
                   <strong className="truncate-1">{displayAgentName(watchdog?.name) || WATCHDOG}</strong>
                   <span className="grok-role-tag">{WATCHDOG}</span>
                 </span>
-                <span className="t-xs muted truncate-1">
-                  {project?.watchdog.enabled ? WATCHDOG_DUTY : "巡查已关闭"}
-                </span>
+                <span className="grok-role-preview truncate-1">{watchdogPreview}</span>
               </span>
               <span className="grok-role-right">
                 {unreadAlerts.length > 0 ? (
@@ -468,11 +531,14 @@ export function SessionsView({ projectId }: { projectId: string }) {
                 当前宗门未配置子弟。
               </p>
             ) : (
-              workers.map((worker) => {
-                const count = projectTasks.filter((t) => t.agentId === worker.id).length;
-                const activeCount = projectTasks.filter(
-                  (t) => t.agentId === worker.id && (t.status === "active" || t.status === "pending_auth"),
+              workers.map((worker, index) => {
+                const workerTaskList = projectTasks.filter((t) => t.agentId === worker.id);
+                const count = workerTaskList.length;
+                const activeCount = workerTaskList.filter(
+                  (t) => t.status === "active" || t.status === "pending_auth",
                 ).length;
+                const latestWorkerTask = workerTaskList[0];
+                const shapes: ("drop" | "blob" | "pill" | "gem")[] = ["drop", "gem", "pill", "blob"];
                 return (
                   <button
                     key={worker.id}
@@ -486,16 +552,18 @@ export function SessionsView({ projectId }: { projectId: string }) {
                     }
                     onClick={() => selectRole({ kind: "worker", agentId: worker.id })}
                   >
-                    <span className="grok-role-icon">
-                      <Bot size={15} aria-hidden="true" />
-                    </span>
+                    <RoleAvatar
+                      tone={workerAvatarTone(worker, index)}
+                      shape={shapes[index % shapes.length]}
+                      size={34}
+                    />
                     <span className="grok-role-meta">
                       <span className="grok-role-title-row">
                         <strong className="truncate-1">{displayAgentName(worker.name)}</strong>
                         {worker.role ? <span className="grok-role-tag">{worker.role}</span> : null}
                       </span>
-                      <span className="t-xs muted truncate-1">
-                        {worker.duty || modelLabel(worker.model)}
+                      <span className="grok-role-preview truncate-1">
+                        {latestWorkerTask?.goal || worker.duty || modelLabel(worker.model)}
                       </span>
                     </span>
                     <span className="grok-role-right">
@@ -568,9 +636,7 @@ export function SessionsView({ projectId }: { projectId: string }) {
           <div className="grok-chat-head-id">
             {effectiveRole.kind === "lead" ? (
               <>
-                <span className="grok-role-icon is-lead">
-                  <Crown size={15} aria-hidden="true" />
-                </span>
+                <RoleAvatar tone="coral" shape="blob" size={32} />
                 <div>
                   <div className="grok-head-title-row">
                     <strong>{displayAgentName(lead?.name) || LEAD}</strong>
@@ -581,9 +647,7 @@ export function SessionsView({ projectId }: { projectId: string }) {
               </>
             ) : effectiveRole.kind === "watchdog" ? (
               <>
-                <span className="grok-role-icon is-watchdog">
-                  <Shield size={15} aria-hidden="true" />
-                </span>
+                <RoleAvatar tone="orange" shape="drop" size={32} />
                 <div>
                   <div className="grok-head-title-row">
                     <strong>{displayAgentName(watchdog?.name) || WATCHDOG}</strong>
@@ -597,9 +661,11 @@ export function SessionsView({ projectId }: { projectId: string }) {
               </>
             ) : (
               <>
-                <span className="grok-role-icon">
-                  <Bot size={15} aria-hidden="true" />
-                </span>
+                <RoleAvatar
+                  tone={workerAvatarTone(activeWorker, Math.max(0, activeWorkerIndex))}
+                  shape="drop"
+                  size={32}
+                />
                 <div>
                   <div className="grok-head-title-row">
                     <strong>{displayAgentName(activeWorker?.name)}</strong>
