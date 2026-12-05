@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import type { AuthState, PermissionMode, StructuredQuestion } from "@/lib/domain/types";
 import {
   resolveEffectivePermissionMode,
+  type DagNodeSpec,
+  type DagPlanInput,
   type HarnessAgentSpec,
   type HarnessHistoryMessage,
   type HarnessTurnSummary,
@@ -15,9 +17,18 @@ import {
 } from "@/lib/harness/protocol";
 import { taskSystemPrompt } from "@/lib/providers/prompts";
 import type { TokenUsage } from "@/lib/providers/types";
+import { BudgetManager } from "./budget";
+import {
+  archiveLargeToolOutput,
+  compactLoopMessages,
+  estimateLoopMessagesTokens,
+} from "./compaction";
+import { DagScheduler } from "./dag-scheduler";
 import { SessionEventLog } from "./event-log";
 import { callLlmTurn, type FetchLike, type LoopMessage } from "./llm-client";
+import { formatMemoryPromptBlock, MemoryStore } from "./memory";
 import { evaluatePermission, sanitizeArgsPreview } from "./permissions";
+import { SandboxManager, type DockerExecFn } from "./sandbox";
 import { executeBuiltinTool, resolveWithinWorkspace, toolSchemasForRole } from "./tools";
 import { prepareTaskWorkspace } from "./workspaces";
 
@@ -33,6 +44,7 @@ export interface HarnessRuntimeOptions {
   env?: Record<string, string | undefined>;
   githubApiBase?: string;
   allowLocalWebFetch?: boolean;
+  dockerExecImpl?: DockerExecFn;
 }
 
 interface PendingRequestRecord {
@@ -53,7 +65,7 @@ function defaultLeadSystem(agent: HarnessAgentSpec, workers: HarnessWorkerSpec[]
   const workerLines =
     workers.length === 0
       ? "目前宗门下暂无子弟，差事由你亲自办理。"
-      : `你可以用 delegate_task 把子差事派给以下子弟（他们只向你禀报，不直接对用户发言）：\n${workers
+      : `你可以用 delegate_task 派单个子差事，或用 dispatch_parallel_plan 将复杂目标拆解为带依赖关系的 DAG 并行调度多位子弟（他们只向你禀报，不直接对用户发言）：\n${workers
           .map((w) => `- ${w.id}: ${w.name}（${w.duty || w.role}）`)
           .join("\n")}`;
   return [
@@ -123,6 +135,10 @@ function clearSecrets(secrets: HarnessSecrets) {
 
 export class HarnessRuntime {
   readonly eventLog: SessionEventLog;
+  readonly budget: BudgetManager;
+  readonly memory: MemoryStore;
+  readonly sandbox: SandboxManager;
+  readonly dag: DagScheduler;
   readonly workspaceRoot: string;
   readonly dataDir: string;
   private readonly fetchImpl?: FetchLike;
@@ -136,6 +152,38 @@ export class HarnessRuntime {
     this.workspaceRoot = options.workspaceRoot;
     this.dataDir = options.dataDir;
     this.eventLog = new SessionEventLog(options.dataDir);
+    this.budget = new BudgetManager(options.dataDir);
+    this.memory = new MemoryStore(options.dataDir);
+    this.sandbox = new SandboxManager(options.dataDir, {
+      dockerExecImpl: options.dockerExecImpl,
+    });
+    this.dag = new DagScheduler({
+      dataDir: options.dataDir,
+      workspaceRoot: options.workspaceRoot,
+      onUpdate: async (dagState) => {
+        const done = dagState.nodes.filter((n) => n.status === "completed").length;
+        await this.eventLog.append({
+          id: `evt-${crypto.randomUUID()}`,
+          type: "item.started",
+          sessionId: dagState.sessionId,
+          turnId: `dag-${dagState.dagId}`,
+          projectId: dagState.projectId,
+          agentId: "dag-scheduler",
+          taskId: dagState.taskId,
+          at: dagState.updatedAt,
+          itemKind: "status",
+          status:
+            dagState.status === "completed"
+              ? "completed"
+              : dagState.status === "failed" || dagState.status === "cancelled"
+                ? "failed"
+                : "running",
+          toolName: "dispatch_parallel_plan",
+          summary: `并行计划「${dagState.title}」：${done}/${dagState.nodes.length} 完成（${dagState.status}）`,
+          payload: { dagState },
+        });
+      },
+    });
     this.fetchImpl = options.fetchImpl;
     this.env = options.env;
     this.githubApiBase = options.githubApiBase;
@@ -262,11 +310,40 @@ export class HarnessRuntime {
     );
 
     const workers = request.workers ?? [];
-    const systemPrompt =
+    const baseSystemPrompt =
       request.systemPrompt?.trim() ||
       (request.agent.projectRole === "lead"
         ? defaultLeadSystem(request.agent, workers)
         : defaultWorkerSystem(request.agent as HarnessWorkerSpec));
+
+    const relevantMemories = await this.memory.retrieveRelevant(
+      request.projectId,
+      request.userText,
+      6,
+    );
+    const systemPrompt = `${baseSystemPrompt}${formatMemoryPromptBlock(relevantMemories)}`;
+    if (relevantMemories.length > 0) {
+      await this.eventLog.append(
+        {
+          id: `evt-${crypto.randomUUID()}`,
+          type: "item.started",
+          sessionId: request.sessionId,
+          turnId,
+          projectId: request.projectId,
+          agentId: request.agent.id,
+          taskId: request.taskId,
+          at: new Date().toISOString(),
+          itemKind: "status",
+          status: "completed",
+          summary: `已自动注入 ${relevantMemories.length} 条宗门长期记忆`,
+          payload: {
+            memoryIds: relevantMemories.map((m) => m.id),
+            memoryTitles: relevantMemories.map((m) => m.title),
+          },
+        },
+        ephemeralSecretList,
+      );
+    }
 
     record.donePromise = this.runAgentLoop({
       record,
@@ -433,8 +510,32 @@ export class HarnessRuntime {
     const requestId = `req-${crypto.randomUUID()}`;
     const at = new Date().toISOString();
     const argsPreview = sanitizeArgsPreview(params.args);
-    const structuredQuestion =
-      params.toolName === "ask_user_question" ? parseStructuredQuestion(params.args) : undefined;
+    const structuredQuestion: StructuredQuestion | undefined =
+      params.toolName === "ask_user_question"
+        ? parseStructuredQuestion(params.args)
+        : params.toolName === "budget_override"
+          ? {
+              question: String(params.args.reason ?? "当前 Token 用量已达硬熔断上限，请拍板是否放行："),
+              options: [
+                {
+                  id: "raise_50",
+                  label: "追加 50% 预算并继续",
+                  description: "临时上调本轮/本差事限额 50%",
+                },
+                {
+                  id: "allow_once",
+                  label: "仅放行本次模型调用",
+                  description: "只放行下一次模型调用",
+                },
+                {
+                  id: "abort",
+                  label: "立即停止本轮",
+                  description: "不再继续消耗 Token",
+                },
+              ],
+              allowCustom: false,
+            }
+          : undefined;
 
     const item: PendingApprovalItem = {
       requestId,
@@ -514,6 +615,26 @@ export class HarnessRuntime {
         },
         params.ephemeralSecretList,
       );
+      if (
+        (resolution.decision === "rejected" || resolution.decision === "scope_changed") &&
+        params.toolName !== "budget_override" &&
+        params.toolName !== "ask_user_question"
+      ) {
+        try {
+          await this.memory.distillFromApprovalFeedback({
+            projectId: params.projectId,
+            toolName: params.toolName,
+            decision: resolution.decision,
+            originalTitle: perm.title,
+            originalScope: perm.scope,
+            newScope: resolution.scope,
+            answerText: resolution.answerText,
+            knownSecrets: params.ephemeralSecretList,
+          });
+        } catch {
+          // Never fail turn resolution if memory persistence throws
+        }
+      }
       return resolution;
     } catch {
       return { cancelled: true };
@@ -539,12 +660,16 @@ export class HarnessRuntime {
     const turnId = record.summary.turnId;
     const maxSteps = Math.min(Math.max(request.maxSteps ?? 12, 1), 30);
     const tools = toolSchemasForRole(agent.projectRole);
-    const messages: LoopMessage[] = [
+    let messages: LoopMessage[] = [
       ...params.history.map((m) => ({ role: m.role, content: m.content }) as LoopMessage),
       { role: "user", content: params.userText },
     ];
 
     let totalUsage: TokenUsage | null = null;
+    let turnTokensSpent = 0;
+    let turnLimitOverride: number | undefined;
+    let taskLimitOverride: number | undefined;
+    let dailyLimitOverride: number | undefined;
     let lastText = "";
 
     const finishTurn = async (
@@ -592,6 +717,89 @@ export class HarnessRuntime {
         });
       }
 
+      // 1. Automatic Context Compaction before model invocation
+      const budgetSnap = await this.budget.getSnapshot(request.projectId);
+      const compacted = compactLoopMessages({
+        systemPrompt: params.systemPrompt,
+        messages,
+        thresholdTokens: budgetSnap.policy.compactionThresholdTokens,
+      });
+      if (compacted.compacted) {
+        messages = compacted.messages;
+        await this.budget.recordCompaction(request.projectId);
+        await this.eventLog.append(
+          {
+            id: `evt-${crypto.randomUUID()}`,
+            type: "item.started",
+            sessionId,
+            turnId,
+            projectId: request.projectId,
+            agentId: agent.id,
+            taskId: request.taskId,
+            at: new Date().toISOString(),
+            itemKind: "status",
+            status: "completed",
+            summary: `已自动压缩上下文：约 ${compacted.beforeTokens} → ${compacted.afterTokens} tokens（归并 ${compacted.droppedCount} 条历史）`,
+            payload: {
+              beforeTokens: compacted.beforeTokens,
+              afterTokens: compacted.afterTokens,
+              droppedCount: compacted.droppedCount,
+            },
+          },
+          ephemeralSecretList,
+        );
+      }
+
+      // 2. Runtime Hard Budget Circuit-Breaker BEFORE every model call
+      const estimatedNextTokens = estimateLoopMessagesTokens(params.systemPrompt, messages);
+      const preCheck = await this.budget.checkPreCall({
+        projectId: request.projectId,
+        taskId: request.taskId,
+        turnTokensSpent,
+        estimatedNextTokens,
+        turnLimitOverride,
+        taskLimitOverride,
+        dailyLimitOverride,
+      });
+      if (!preCheck.ok) {
+        const budgetDecision = await this.waitForApproval({
+          record,
+          sessionId,
+          projectId: request.projectId,
+          agentId: agent.id,
+          taskId: request.taskId,
+          toolName: "budget_override",
+          toolCallId: `budget-${turnId}-${step}`,
+          args: {
+            scope: preCheck.scope ?? "turn",
+            spent: preCheck.spent ?? 0,
+            projected: preCheck.projected ?? 0,
+            limit: preCheck.limit ?? 0,
+            reason: preCheck.reason ?? "Token 预算触达熔断上限",
+          },
+          permissionMode,
+          ephemeralSecretList,
+        });
+        if ("cancelled" in budgetDecision) {
+          return finishTurn("cancelled", "本轮执行已中止。");
+        }
+        if (
+          budgetDecision.decision === "rejected" ||
+          budgetDecision.selectedOptionId === "abort"
+        ) {
+          return finishTurn("rejected", preCheck.reason ?? "运行时预算熔断：用户选择停止本轮执行。");
+        }
+        const bumpRatio = budgetDecision.selectedOptionId === "raise_50" ? 1.5 : 1.0;
+        const baseLimit = preCheck.limit ?? estimatedNextTokens;
+        const nextLimit = Math.max(
+          Math.ceil(baseLimit * bumpRatio),
+          (preCheck.projected ?? baseLimit) + 25_000,
+        );
+        if (preCheck.scope === "turn") turnLimitOverride = nextLimit;
+        else if (preCheck.scope === "task") taskLimitOverride = nextLimit;
+        else if (preCheck.scope === "daily") dailyLimitOverride = nextLimit;
+      }
+
       const llm = await callLlmTurn(
         {
           provider: agent.model.provider,
@@ -615,6 +823,10 @@ export class HarnessRuntime {
       }
 
       totalUsage = sumUsage(totalUsage, llm.usage);
+      if (llm.usage) {
+        turnTokensSpent += (llm.usage.inputTokens ?? 0) + (llm.usage.outputTokens ?? 0);
+        await this.budget.recordUsage(request.projectId, request.taskId, llm.usage);
+      }
 
       if (!llm.ok) {
         const errMsg = llm.error?.message ?? "模型调用失败";
@@ -814,6 +1026,44 @@ export class HarnessRuntime {
           continue;
         }
 
+        if (call.name === "dispatch_parallel_plan") {
+          const dagOutcome = await this.runParallelDag({
+            record,
+            request,
+            lead: agent,
+            workers,
+            callArgs: call.arguments,
+            toolCallId: call.id,
+            leadSessionId: sessionId,
+            inheritedMode: permissionMode,
+            secrets,
+            ephemeralSecretList,
+          });
+          totalUsage = sumUsage(totalUsage, dagOutcome.usage);
+          if (dagOutcome.outcome === "cancelled") {
+            return finishTurn("cancelled", "本轮执行已中止。");
+          }
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            name: call.name,
+            content: dagOutcome.output,
+            isError: dagOutcome.outcome === "failed",
+          });
+          continue;
+        }
+
+        if (call.name === "budget_override") {
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            name: call.name,
+            content: "预算放行已完成。",
+          });
+          continue;
+        }
+
+        const sandboxConfig = await this.sandbox.getConfig();
         const result = await executeBuiltinTool(call.name, call.arguments, {
           workspaceRoot: params.workspaceRoot,
           fetchImpl: this.fetchImpl,
@@ -821,7 +1071,24 @@ export class HarnessRuntime {
           githubToken: secrets.githubToken,
           allowLocalWebFetch: this.allowLocalWebFetch,
           signal: record.controller.signal,
+          sandboxConfig,
+          dockerProbe: () => this.sandbox.probeDocker(),
+          baseEnv: this.env,
         });
+
+        const archived = await archiveLargeToolOutput({
+          dataDir: this.dataDir,
+          projectId: request.projectId,
+          turnId,
+          step,
+          toolName: call.name,
+          output: result.output,
+          maxInlineChars: budgetSnap.policy.maxInlineToolChars,
+          secrets: ephemeralSecretList,
+        });
+        if (archived.archived) {
+          await this.budget.recordArtifactArchived(request.projectId);
+        }
 
         await this.eventLog.append(
           {
@@ -837,8 +1104,11 @@ export class HarnessRuntime {
             status: result.ok ? "completed" : "failed",
             toolName: call.name,
             toolCallId: call.id,
-            summary: `${call.name} ${result.ok ? "执行完成" : "执行失败"}`,
-            payload: { outputPreview: result.output.slice(0, 240) },
+            summary: `${call.name} ${result.ok ? "执行完成" : "执行失败"}${archived.archived ? "（超长输出已归档）" : ""}`,
+            payload: {
+              outputPreview: archived.inlineContent.slice(0, 240),
+              ...(archived.artifactPath ? { artifactPath: archived.artifactPath } : {}),
+            },
           },
           ephemeralSecretList,
         );
@@ -847,7 +1117,7 @@ export class HarnessRuntime {
           role: "tool",
           toolCallId: call.id,
           name: call.name,
-          content: result.output,
+          content: archived.inlineContent,
           isError: !result.ok,
         });
       }
@@ -1001,5 +1271,189 @@ export class HarnessRuntime {
       output: result.finalText,
       usage: result.usage,
     };
+  }
+
+  private async runParallelDag(params: {
+    record: ActiveTurnRecord;
+    request: StartTurnRequest;
+    lead: HarnessAgentSpec;
+    workers: HarnessWorkerSpec[];
+    callArgs: Record<string, unknown>;
+    toolCallId: string;
+    leadSessionId: string;
+    inheritedMode: PermissionMode;
+    secrets: HarnessSecrets;
+    ephemeralSecretList: string[];
+  }): Promise<{ outcome: TurnOutcome; output: string; usage: TokenUsage | null }> {
+    const { lead, workers, callArgs, leadSessionId, inheritedMode, ephemeralSecretList } = params;
+    if (lead.projectRole !== "lead") {
+      return { outcome: "failed", output: "只有宗主才能发起并行 DAG 调度。", usage: null };
+    }
+
+    const rawNodes = Array.isArray(callArgs.nodes) ? callArgs.nodes : [];
+    const nodes: DagNodeSpec[] = rawNodes
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item, idx) => ({
+        id: String(item.id ?? `node-${idx + 1}`).trim(),
+        title: String(item.title ?? item.goal ?? `节点 ${idx + 1}`).trim(),
+        workerId: String(item.workerId ?? "").trim(),
+        goal: String(item.goal ?? "").trim(),
+        outOfScope: typeof item.outOfScope === "string" ? item.outOfScope.trim() : undefined,
+        artifact: typeof item.artifact === "string" ? item.artifact.trim() : undefined,
+        dependsOn: Array.isArray(item.dependsOn)
+          ? item.dependsOn.map((d) => String(d).trim()).filter(Boolean)
+          : [],
+        isolateBranch: item.isolateBranch !== false,
+      }));
+
+    const plan: DagPlanInput = {
+      projectId: params.request.projectId,
+      sessionId: leadSessionId,
+      taskId: params.request.taskId,
+      title: String(callArgs.title ?? "并行子弟协作计划").trim(),
+      maxConcurrency: typeof callArgs.maxConcurrency === "number" ? callArgs.maxConcurrency : 3,
+      autoMerge: callArgs.autoMerge !== false,
+      nodes,
+    };
+
+    let aggUsage: TokenUsage | null = null;
+    try {
+      const finalState = await this.dag.executePlan(
+        plan,
+        async ({ dagId, node, workspaceDir, workspaceBranch, upstreamOutputs }) => {
+          const worker = workers.find((w) => w.id === node.workerId);
+          if (
+            !worker ||
+            worker.projectRole !== "worker" ||
+            worker.canTalkToUser !== false ||
+            worker.reportsTo !== lead.id
+          ) {
+            return {
+              ok: false,
+              output: `未找到隶属宗主 ${lead.id} 的子弟 ${node.workerId}`,
+              error: `无效子弟 ${node.workerId}`,
+            };
+          }
+          if (worker.model.channel !== "api_key" || !params.secrets.keysByProvider[worker.model.provider]?.trim()) {
+            return {
+              ok: false,
+              workerName: worker.name,
+              output: `子弟 ${worker.name} 未配置可用的 HTTP API 密钥。`,
+              error: "缺少 API Key",
+            };
+          }
+
+          const effectiveWorkerMode = resolveEffectivePermissionMode(
+            undefined,
+            worker.permissionMode,
+            inheritedMode,
+          );
+          const upstreamSection =
+            Object.keys(upstreamOutputs).length > 0
+              ? [
+                  "【上游子弟前置成果】",
+                  ...Object.entries(upstreamOutputs).map(([depId, text]) => `- [${depId}]: ${text}`),
+                ].join("\n")
+              : "";
+
+          const workerMemories = await this.memory.retrieveRelevant(
+            params.request.projectId,
+            node.goal,
+            4,
+          );
+          const workerSystem = `${defaultWorkerSystem(worker)}${formatMemoryPromptBlock(workerMemories)}`;
+          const workerPrompt = [
+            `并行计划节点：${node.id}（${node.title}）`,
+            `目标：${node.goal}`,
+            `不做什么：${node.outOfScope || "（无）"}`,
+            `输出模板：${node.artifact || "方案"}`,
+            workspaceBranch ? `隔离分支：${workspaceBranch}` : "",
+            upstreamSection,
+          ]
+            .filter(Boolean)
+            .join("\n");
+
+          const res = await this.runAgentLoop({
+            record: params.record,
+            request: params.request,
+            agent: worker,
+            workers: [],
+            sessionId: `dag-${dagId}-${node.id}`,
+            systemPrompt: workerSystem,
+            userText: workerPrompt,
+            history: [],
+            permissionMode: effectiveWorkerMode,
+            workspaceRoot: workspaceDir,
+            secrets: params.secrets,
+            ephemeralSecretList,
+            isSubTurn: true,
+          });
+          aggUsage = sumUsage(aggUsage, res.usage);
+
+          await this.eventLog.append(
+            {
+              id: `evt-${crypto.randomUUID()}`,
+              type: "item.started",
+              sessionId: leadSessionId,
+              turnId: params.record.summary.turnId,
+              projectId: params.request.projectId,
+              agentId: worker.id,
+              taskId: params.request.taskId,
+              at: new Date().toISOString(),
+              itemKind: "worker_report",
+              status: res.outcome === "completed" ? "completed" : "failed",
+              toolCallId: `${params.toolCallId}:${node.id}`,
+              summary: `[DAG:${node.id}] ${worker.name} 禀报：${res.finalText.slice(0, 120)}`,
+              payload: {
+                dagId,
+                nodeId: node.id,
+                workerId: worker.id,
+                workerName: worker.name,
+                outcome: res.outcome,
+                report: res.finalText,
+                ...(workspaceBranch ? { workspaceBranch } : {}),
+              },
+            },
+            ephemeralSecretList,
+          );
+
+          return {
+            ok: res.outcome === "completed",
+            workerName: worker.name,
+            output: res.finalText,
+            error: res.outcome === "completed" ? undefined : res.finalText,
+          };
+        },
+        params.record.controller.signal,
+      );
+
+      const lines = [
+        `并行计划「${finalState.title}」（${finalState.dagId}）状态：${finalState.status}`,
+        ...finalState.nodes.map(
+          (n) =>
+            `- [${n.id}] ${n.title}（${n.workerName ?? n.workerId}）：${n.status}${
+              n.workspaceBranch ? ` · 分支 ${n.workspaceBranch}` : ""
+            }${n.output ? `\n  回报：${n.output.slice(0, 400)}` : n.error ? `\n  原因：${n.error}` : ""}`,
+        ),
+        finalState.mergeResult ? `分支集成：${finalState.mergeResult.message}` : "",
+      ].filter(Boolean);
+
+      return {
+        outcome:
+          finalState.status === "cancelled"
+            ? "cancelled"
+            : finalState.status === "failed"
+              ? "failed"
+              : "completed",
+        output: lines.join("\n"),
+        usage: aggUsage,
+      };
+    } catch (error) {
+      return {
+        outcome: "failed",
+        output: error instanceof Error ? error.message : "并行计划调度失败",
+        usage: aggUsage,
+      };
+    }
   }
 }

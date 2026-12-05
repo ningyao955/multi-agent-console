@@ -9,6 +9,7 @@ import { useConsole } from "@/lib/console-store";
 import { fetchCredentialProbe } from "@/lib/providers";
 import { initialConnectionPhase, type ConnectionPhase } from "@/lib/providers/connection-status";
 import { KeyPanel, type SharedRow } from "@/components/settings/key-panel";
+import { SuperagentV2Panels } from "@/components/settings/superagent-v2-panels";
 import {
   deleteHarnessKey,
   deleteTaskWorkspace,
@@ -757,6 +758,11 @@ export function ConnectionsView() {
           </div>
         )}
       </section>
+
+      <SuperagentV2Panels
+        harnessStatus={harnessStatus}
+        projects={state.projects.map((p) => ({ id: p.id, name: p.name }))}
+      />
 
       <section className="project-section" aria-labelledby="app-update-title" data-testid="app-update-section">
         <h2 id="app-update-title" className="t-md">

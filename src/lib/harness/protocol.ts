@@ -26,7 +26,9 @@ export type ToolName =
   | "web_fetch"
   | "github_api"
   | "delegate_task"
-  | "ask_user_question";
+  | "dispatch_parallel_plan"
+  | "ask_user_question"
+  | "budget_override";
 
 export type HarnessStatus = "checking" | "connected" | "offline" | "web_only";
 
@@ -370,4 +372,194 @@ export interface LegacyImportResult {
   importedSessions: number;
   importedKeyCount: number;
   importedAt: string;
+}
+
+/* ==========================================================================
+   Super-Agent v2 Protocols: Budget, Compaction, Memory, DAG, CI Healer, Sandbox
+   ========================================================================== */
+
+export interface BudgetPolicy {
+  enabled: boolean;
+  maxTokensPerTurn: number;
+  maxTokensPerTask: number;
+  maxTokensPerDay: number;
+  compactionThresholdTokens: number;
+  maxInlineToolChars: number;
+}
+
+export interface BudgetSnapshot {
+  projectId: string;
+  policy: BudgetPolicy;
+  dateKey: string;
+  dailyTokensUsed: number;
+  taskTokensUsed: Record<string, number>;
+  compactionCount: number;
+  archivedArtifactsCount: number;
+  updatedAt?: string;
+}
+
+export type MemoryKind = "rule" | "preference" | "pitfall" | "architecture";
+export type MemorySource = "manual" | "auto_approval_feedback" | "auto_task_review";
+
+export interface MemoryEntry {
+  id: string;
+  projectId: string;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  tags: string[];
+  source: MemorySource;
+  createdAt: string;
+  updatedAt: string;
+  useCount: number;
+  lastUsedAt?: string;
+}
+
+export interface CreateMemoryInput {
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  tags?: string[];
+  source?: MemorySource;
+}
+
+export interface DagNodeSpec {
+  id: string;
+  title: string;
+  workerId: string;
+  goal: string;
+  outOfScope?: string;
+  artifact?: string;
+  dependsOn?: string[];
+  isolateBranch?: boolean;
+}
+
+export interface DagPlanInput {
+  projectId: string;
+  sessionId: string;
+  taskId?: string;
+  title: string;
+  maxConcurrency?: number;
+  autoMerge?: boolean;
+  nodes: DagNodeSpec[];
+}
+
+export type DagNodeStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "skipped"
+  | "cancelled";
+
+export interface DagNodeState {
+  id: string;
+  title: string;
+  workerId: string;
+  workerName?: string;
+  dependsOn: string[];
+  status: DagNodeStatus;
+  workspaceDir?: string;
+  workspaceBranch?: string;
+  output?: string;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface DagMergeResult {
+  attempted: boolean;
+  ok: boolean;
+  integrationBranch?: string;
+  integrationWorkspaceDir?: string;
+  mergedBranches: string[];
+  conflictBranch?: string;
+  conflictFiles?: string[];
+  message: string;
+}
+
+export interface DagRunState {
+  dagId: string;
+  projectId: string;
+  sessionId: string;
+  taskId?: string;
+  title: string;
+  status: "running" | "completed" | "partial_failed" | "failed" | "cancelled";
+  maxConcurrency: number;
+  nodes: DagNodeState[];
+  mergeResult?: DagMergeResult;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface CiHealerConfig {
+  enabled: boolean;
+  projectId: string;
+  repos: string[];
+  intervalSeconds: number;
+  maxAutoHealAttempts: number;
+  branchAllowlist: string[];
+}
+
+export interface CiHealAttemptRecord {
+  id: string;
+  repo: string;
+  runId: number;
+  workflowName: string;
+  branch: string;
+  headSha: string;
+  attemptNumber: number;
+  maxAttempts: number;
+  status: "healing" | "dispatched" | "escalated" | "failed";
+  failureSummary: string;
+  workspaceDir?: string;
+  workspaceBranch?: string;
+  at: string;
+}
+
+export interface CiHealerStatus {
+  config: CiHealerConfig;
+  running: boolean;
+  tokenPresent: boolean;
+  lastPollAt?: string;
+  lastError?: string | null;
+  totalPolls: number;
+  attemptsByBranch: Record<string, number>;
+  recentAttempts: CiHealAttemptRecord[];
+}
+
+export interface CiHealPollResult {
+  polledAt: string;
+  reposChecked: number;
+  failedRunsFound: number;
+  healsTriggered: number;
+  escalatedCount: number;
+  errors: string[];
+  status: CiHealerStatus;
+}
+
+export type SandboxMode = "process_hardened" | "docker_container";
+
+export interface SandboxConfig {
+  mode: SandboxMode;
+  dockerImage: string;
+  allowNetwork: boolean;
+  memoryLimitMb: number;
+  cpuLimit: number;
+  pidsLimit: number;
+  timeoutMs: number;
+}
+
+export interface DockerProbeResult {
+  available: boolean;
+  version?: string;
+  reason?: string;
+  checkedAt: string;
+}
+
+export interface SandboxStatus {
+  config: SandboxConfig;
+  docker: DockerProbeResult;
+  envAllowlistCount: number;
 }

@@ -1,9 +1,9 @@
-import { exec } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import type { ToolName } from "@/lib/harness/protocol";
+import type { DockerProbeResult, SandboxConfig, ToolName } from "@/lib/harness/protocol";
 import type { FetchLike, ToolSchema } from "./llm-client";
+import { DEFAULT_SANDBOX_CONFIG, executeSandboxedCommand } from "./sandbox";
 
 const MAX_FILE_BYTES = 32 * 1024;
 const MAX_EXEC_OUTPUT = 16 * 1024;
@@ -16,6 +16,9 @@ export interface ToolExecContext {
   githubToken?: string;
   allowLocalWebFetch?: boolean;
   signal?: AbortSignal;
+  sandboxConfig?: SandboxConfig;
+  dockerProbe?: () => Promise<DockerProbeResult>;
+  baseEnv?: Record<string, string | undefined>;
 }
 
 export interface ToolExecResult {
@@ -156,9 +159,54 @@ const DELEGATE_SCHEMA: ToolSchema = {
   },
 };
 
+const DISPATCH_PARALLEL_PLAN_SCHEMA: ToolSchema = {
+  name: "dispatch_parallel_plan",
+  description:
+    "宗主将复杂任务拆解为带依赖关系（dependsOn）的有向无环图（DAG），并行调度多位子弟在独立 git worktree 分支中同步执行，并在完成后自动合并集成分支。",
+  parameters: {
+    type: "object",
+    properties: {
+      title: { type: "string", description: "本次并行协作计划的简短标题" },
+      maxConcurrency: { type: "number", description: "最大同时运行子弟数（1-6，默认 3）" },
+      autoMerge: {
+        type: "boolean",
+        description: "全部子任务办结后是否自动把各子弟 worktree 分支合并到集成分支，默认 true",
+      },
+      nodes: {
+        type: "array",
+        description: "DAG 子任务节点数组",
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "节点唯一标识，例如 research / frontend / backend / qa" },
+            title: { type: "string", description: "节点展示名称" },
+            workerId: { type: "string", description: "承办子弟 ID" },
+            goal: { type: "string", description: "该子任务的具体目标" },
+            outOfScope: { type: "string", description: "边界约束（不做什么）" },
+            artifact: { type: "string", description: "期望输出物" },
+            dependsOn: {
+              type: "array",
+              items: { type: "string" },
+              description: "前置依赖节点 id 列表，留空表示可立即并发启动",
+            },
+            isolateBranch: {
+              type: "boolean",
+              description: "是否分配独立 git worktree 分支，默认 true",
+            },
+          },
+          required: ["id", "title", "workerId", "goal"],
+        },
+      },
+    },
+    required: ["title", "nodes"],
+  },
+};
+
 export function toolSchemasForRole(projectRole: "lead" | "worker" | "watchdog"): ToolSchema[] {
   if (projectRole === "watchdog") return [];
-  if (projectRole === "lead") return [...BASE_TOOL_SCHEMAS, DELEGATE_SCHEMA];
+  if (projectRole === "lead") {
+    return [...BASE_TOOL_SCHEMAS, DELEGATE_SCHEMA, DISPATCH_PARALLEL_PLAN_SCHEMA];
+  }
   return [...BASE_TOOL_SCHEMAS];
 }
 
@@ -213,7 +261,10 @@ function truncateOutput(text: string, maxBytes: number): string {
 }
 
 export async function executeBuiltinTool(
-  toolName: Exclude<ToolName, "delegate_task" | "ask_user_question">,
+  toolName: Exclude<
+    ToolName,
+    "delegate_task" | "dispatch_parallel_plan" | "ask_user_question" | "budget_override"
+  >,
   args: Record<string, unknown>,
   ctx: ToolExecContext,
 ): Promise<ToolExecResult> {
@@ -265,35 +316,18 @@ export async function executeBuiltinTool(
         if (!command) return { ok: false, output: "命令不能为空。" };
         const cwd = resolveWithinWorkspace(ctx.workspaceRoot, String(args.cwd ?? "."));
         const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 30_000, 500), 120_000);
-        return await new Promise<ToolExecResult>((resolve) => {
-          exec(
-            command,
-            {
-              cwd,
-              timeout: timeoutMs,
-              maxBuffer: MAX_EXEC_OUTPUT * 2,
-              signal: ctx.signal,
-            },
-            (error, stdout, stderr) => {
-              const out = truncateOutput(String(stdout ?? ""), MAX_EXEC_OUTPUT);
-              const err = truncateOutput(String(stderr ?? ""), MAX_EXEC_OUTPUT);
-              const timedOut = Boolean((error as { killed?: boolean } | null)?.killed);
-              const exitCode = error && typeof (error as { code?: unknown }).code === "number"
-                ? (error as { code: number }).code
-                : error
-                  ? 1
-                  : 0;
-              const body = [
-                `exitCode: ${exitCode}${timedOut ? " (timedOut)" : ""}`,
-                out ? `stdout:\n${out}` : "",
-                err ? `stderr:\n${err}` : "",
-              ]
-                .filter(Boolean)
-                .join("\n");
-              resolve({ ok: exitCode === 0 && !timedOut, output: body });
-            },
-          );
+        const sandboxed = await executeSandboxedCommand({
+          command,
+          cwd,
+          workspaceRoot: ctx.workspaceRoot,
+          config: ctx.sandboxConfig ?? DEFAULT_SANDBOX_CONFIG,
+          timeoutMs,
+          maxOutputChars: MAX_EXEC_OUTPUT,
+          signal: ctx.signal,
+          baseEnv: ctx.baseEnv,
+          dockerProbe: ctx.dockerProbe,
         });
+        return { ok: sandboxed.ok, output: sandboxed.output };
       }
       case "web_fetch": {
         const rawUrl = String(args.url ?? "").trim();

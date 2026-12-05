@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { StatusChip } from "@/components/console/status-chip";
 import type { Agent, Alert, AuthRequest, Project, Task } from "@/lib/domain";
 import { formatStamp } from "@/lib/format";
-import type { HarnessEvent } from "@/lib/harness/protocol";
+import type { DagRunState, HarnessEvent } from "@/lib/harness/protocol";
 import {
   AUTH_ENVELOPE_TITLE,
   LEAD,
@@ -244,6 +244,69 @@ function buildMindTree(args: {
         tone: "alert",
         kind: "alert",
         alert,
+        children: [],
+      })),
+    });
+  }
+
+  // Show live/recent parallel DAG orchestration runs right in the Mind Map
+  const dagById = new Map<string, DagRunState>();
+  for (const evt of harnessEvents) {
+    if (evt.type === "item.started" && evt.payload?.dagState) {
+      const candidate = evt.payload.dagState as DagRunState;
+      if (candidate && typeof candidate.dagId === "string" && Array.isArray(candidate.nodes)) {
+        dagById.set(candidate.dagId, candidate);
+      }
+    }
+  }
+  for (const dag of [...dagById.values()].slice(-2)) {
+    const doneDag = dag.nodes.filter((n) => n.status === "completed").length;
+    const dagTone: MindTone =
+      dag.status === "completed"
+        ? "done"
+        : dag.status === "failed" || dag.status === "partial_failed"
+          ? "blocked"
+          : "active";
+    branches.push({
+      id: `dag-${dag.dagId}`,
+      level: 1,
+      title: `并行 DAG · ${dag.title}`,
+      subtitle: dag.mergeResult?.integrationBranch
+        ? `集成 ${dag.mergeResult.integrationBranch}`
+        : `并发上限 ${dag.maxConcurrency}`,
+      badge: `${doneDag}/${dag.nodes.length}`,
+      tone: dagTone,
+      kind: "tool",
+      children: dag.nodes.map<MindNode>((node) => ({
+        id: `dag-${dag.dagId}-${node.id}`,
+        level: 2,
+        title: node.title,
+        subtitle: [
+          node.workerName || node.workerId,
+          node.dependsOn.length > 0 ? `依赖: ${node.dependsOn.join(",")}` : "并行起点",
+          node.workspaceBranch ? node.workspaceBranch : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        badge:
+          node.status === "completed"
+            ? "办结"
+            : node.status === "running"
+              ? "并行中"
+              : node.status === "failed"
+                ? "失败"
+                : node.status === "skipped"
+                  ? "跳过"
+                  : "待命",
+        tone:
+          node.status === "completed"
+            ? "done"
+            : node.status === "running"
+              ? "active"
+              : node.status === "failed"
+                ? "blocked"
+                : "draft",
+        kind: "tool",
         children: [],
       })),
     });

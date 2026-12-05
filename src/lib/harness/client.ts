@@ -2,6 +2,13 @@ import { readUserKeySecret } from "@/lib/user-keys";
 import { OFFICIAL_PROVIDERS } from "@/lib/providers/official";
 import {
   DEFAULT_HARNESS_URL,
+  type BudgetPolicy,
+  type BudgetSnapshot,
+  type CiHealPollResult,
+  type CiHealerConfig,
+  type CiHealerStatus,
+  type CreateMemoryInput,
+  type DagRunState,
   type ExternalWatchdogIncident,
   type ExternalWatchdogStatus,
   type GitHubPollRunResult,
@@ -18,8 +25,11 @@ import {
   type IntakePolicy,
   type IntakeProcessResult,
   type LegacyImportResult,
+  type MemoryEntry,
   type PendingApprovalItem,
   type ResolveRequestBody,
+  type SandboxConfig,
+  type SandboxStatus,
   type StartTurnRequest,
   type StartTurnResponse,
   type TaskWorkspaceInfo,
@@ -76,6 +86,22 @@ export interface HarnessClientTransport {
   triggerGitHubPollNow?: () => Promise<GitHubPollRunResult | null>;
   fetchTaskWorkspaces?: () => Promise<TaskWorkspaceInfo[]>;
   deleteTaskWorkspace?: (taskId: string) => Promise<boolean>;
+  fetchBudgetSnapshot?: (projectId: string) => Promise<BudgetSnapshot | null>;
+  updateBudgetPolicy?: (
+    projectId: string,
+    patch: Partial<BudgetPolicy>,
+  ) => Promise<BudgetSnapshot | null>;
+  resetDailyBudget?: (projectId: string) => Promise<BudgetSnapshot | null>;
+  fetchMemories?: (projectId: string) => Promise<MemoryEntry[]>;
+  addMemory?: (projectId: string, input: CreateMemoryInput) => Promise<MemoryEntry | null>;
+  deleteMemory?: (projectId: string, entryId: string) => Promise<boolean>;
+  fetchDagRuns?: (projectId?: string) => Promise<DagRunState[]>;
+  fetchCiHealerStatus?: () => Promise<CiHealerStatus | null>;
+  updateCiHealerConfig?: (patch: Partial<CiHealerConfig>) => Promise<CiHealerStatus | null>;
+  triggerCiHealerPollNow?: () => Promise<CiHealPollResult | null>;
+  resetCiHealerAttempts?: (branchKey?: string) => Promise<CiHealerStatus | null>;
+  fetchSandboxStatus?: (refresh?: boolean) => Promise<SandboxStatus | null>;
+  updateSandboxConfig?: (patch: Partial<SandboxConfig>) => Promise<SandboxStatus | null>;
 }
 
 let clientOverride: HarnessClientTransport | null = null;
@@ -567,5 +593,225 @@ export async function deleteTaskWorkspace(taskId: string): Promise<boolean> {
     return response.ok;
   } catch {
     return false;
+  }
+}
+
+export async function fetchBudgetSnapshot(projectId: string): Promise<BudgetSnapshot | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchBudgetSnapshot) return clientOverride.fetchBudgetSnapshot(projectId);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/budget/${encodeURIComponent(projectId)}`,
+      { method: "GET" },
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as { snapshot?: BudgetSnapshot };
+    return body.snapshot ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateBudgetPolicy(
+  projectId: string,
+  patch: Partial<BudgetPolicy>,
+): Promise<BudgetSnapshot | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.updateBudgetPolicy) return clientOverride.updateBudgetPolicy(projectId, patch);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/budget/${encodeURIComponent(projectId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      },
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as { snapshot?: BudgetSnapshot };
+    return body.snapshot ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resetDailyBudget(projectId: string): Promise<BudgetSnapshot | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.resetDailyBudget) return clientOverride.resetDailyBudget(projectId);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/budget/${encodeURIComponent(projectId)}/reset-daily`,
+      { method: "POST" },
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as { snapshot?: BudgetSnapshot };
+    return body.snapshot ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMemories(projectId: string): Promise<MemoryEntry[]> {
+  if (!isLocalHost()) return [];
+  if (clientOverride?.fetchMemories) return clientOverride.fetchMemories(projectId);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/memory/${encodeURIComponent(projectId)}`,
+      { method: "GET" },
+    );
+    if (!response.ok) return [];
+    const body = (await response.json()) as { entries?: MemoryEntry[] };
+    return Array.isArray(body.entries) ? body.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function addMemory(
+  projectId: string,
+  input: CreateMemoryInput,
+): Promise<MemoryEntry | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.addMemory) return clientOverride.addMemory(projectId, input);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/memory/${encodeURIComponent(projectId)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as { entry?: MemoryEntry };
+    return body.entry ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteMemory(projectId: string, entryId: string): Promise<boolean> {
+  if (!isLocalHost()) return false;
+  if (clientOverride?.deleteMemory) return clientOverride.deleteMemory(projectId, entryId);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/memory/${encodeURIComponent(projectId)}/${encodeURIComponent(entryId)}`,
+      { method: "DELETE" },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchDagRuns(projectId?: string): Promise<DagRunState[]> {
+  if (!isLocalHost()) return [];
+  if (clientOverride?.fetchDagRuns) return clientOverride.fetchDagRuns(projectId);
+  try {
+    const target = projectId
+      ? `${harnessBaseUrl()}/dag/${encodeURIComponent(projectId)}`
+      : `${harnessBaseUrl()}/dag`;
+    const response = await fetch(target, { method: "GET" });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { runs?: DagRunState[] };
+    return Array.isArray(body.runs) ? body.runs : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchCiHealerStatus(): Promise<CiHealerStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchCiHealerStatus) return clientOverride.fetchCiHealerStatus();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/ci-healer/status`, { method: "GET" });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: CiHealerStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateCiHealerConfig(
+  patch: Partial<CiHealerConfig>,
+): Promise<CiHealerStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.updateCiHealerConfig) return clientOverride.updateCiHealerConfig(patch);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/ci-healer/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: CiHealerStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerCiHealerPollNow(): Promise<CiHealPollResult | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.triggerCiHealerPollNow) return clientOverride.triggerCiHealerPollNow();
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/ci-healer/poll-now`, { method: "POST" });
+    if (!response.ok) return null;
+    return (await response.json()) as CiHealPollResult;
+  } catch {
+    return null;
+  }
+}
+
+export async function resetCiHealerAttempts(branchKey?: string): Promise<CiHealerStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.resetCiHealerAttempts) return clientOverride.resetCiHealerAttempts(branchKey);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/ci-healer/reset-attempts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(branchKey ? { branchKey } : {}),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: CiHealerStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSandboxStatus(refresh = false): Promise<SandboxStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.fetchSandboxStatus) return clientOverride.fetchSandboxStatus(refresh);
+  try {
+    const response = await fetch(
+      `${harnessBaseUrl()}/sandbox/status${refresh ? "?refresh=1" : ""}`,
+      { method: "GET" },
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: SandboxStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateSandboxConfig(
+  patch: Partial<SandboxConfig>,
+): Promise<SandboxStatus | null> {
+  if (!isLocalHost()) return null;
+  if (clientOverride?.updateSandboxConfig) return clientOverride.updateSandboxConfig(patch);
+  try {
+    const response = await fetch(`${harnessBaseUrl()}/sandbox/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { status?: SandboxStatus };
+    return body.status ?? null;
+  } catch {
+    return null;
   }
 }

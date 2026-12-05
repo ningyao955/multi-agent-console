@@ -5,17 +5,23 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   DEFAULT_HARNESS_PORT,
+  type BudgetPolicy,
+  type CiHealerConfig,
+  type CreateMemoryInput,
   type GitHubPollerConfig,
   type HarnessEvent,
   type HarnessHealth,
   type HarnessStateResponse,
   type IntakeEventInput,
   type IntakePolicy,
+  type MemoryEntry,
   type ResolveRequestBody,
+  type SandboxConfig,
   type StartTurnRequest,
 } from "@/lib/harness/protocol";
 import type { PersistedConsole } from "@/lib/persist";
 import { HarnessRuntime, type HarnessRuntimeOptions, type HarnessSecrets } from "./agent-loop";
+import { CiHealer } from "./ci-healer";
 import { readExternalWatchdogIncidents, readExternalWatchdogStatus } from "./external-watchdog";
 import { GitHubPoller } from "./github-poller";
 import { IntakeManager } from "./intake";
@@ -34,6 +40,7 @@ export interface HarnessServerHandle {
   keyStore: LocalKeyStore;
   intake: IntakeManager;
   githubPoller: GitHubPoller;
+  ciHealer: CiHealer;
   port: number;
   url: string;
   close: () => Promise<void>;
@@ -135,6 +142,7 @@ export async function createHarnessServer(
     env: options.env,
     githubApiBase: options.githubApiBase,
     allowLocalWebFetch: options.allowLocalWebFetch,
+    dockerExecImpl: options.dockerExecImpl,
   });
   const stateStore = new LocalStateStore(dataDir);
   const keyStore = new LocalKeyStore(dataDir);
@@ -174,6 +182,66 @@ export async function createHarnessServer(
     },
   });
   await githubPoller.start();
+
+  const ciHealer = new CiHealer({
+    dataDir,
+    workspaceRoot,
+    keyStore,
+    fetchImpl: options.fetchImpl,
+    githubApiBase: options.githubApiBase,
+    env: options.env,
+    onHealTriggered: async (attempt, diagnosticPrompt) => {
+      const cfg = await ciHealer.loadConfig();
+      const intakeEvent: IntakeEventInput = {
+        projectId: cfg.projectId,
+        source: "github_pr",
+        threadKey: `ci-heal:${attempt.repo}:${attempt.branch}`,
+        repo: attempt.repo,
+        author: "ci-healer",
+        title: `CI 自愈（${attempt.attemptNumber}/${attempt.maxAttempts}）：${attempt.workflowName} @ ${attempt.branch}`,
+        body: diagnosticPrompt,
+        labels: ["ci-failure", "auto-heal"],
+      };
+      const routed = await intake.processEvent(intakeEvent);
+      await runtime.eventLog.append({
+        id: `evt-${crypto.randomUUID()}`,
+        type: "item.started",
+        sessionId: routed.route?.sessionId ?? `ci-heal-${attempt.repo}`,
+        turnId: `ci-heal-${attempt.id}`,
+        projectId: cfg.projectId,
+        agentId: "ci-healer",
+        taskId: routed.route?.taskId,
+        at: attempt.at,
+        itemKind: "status",
+        status: "running",
+        summary: `CI 失败已触发第 ${attempt.attemptNumber}/${attempt.maxAttempts} 轮自动诊断：${attempt.repo}@${attempt.branch}`,
+        payload: {
+          ciHealAttempt: attempt,
+          intakeDecision: routed.decision,
+          ...(routed.route ? { route: routed.route } : {}),
+          ...(routed.authorizationEnvelope ? { authorizationEnvelope: routed.authorizationEnvelope } : {}),
+          event: intakeEvent,
+        },
+      });
+    },
+    onEscalated: async (attempt) => {
+      const cfg = await ciHealer.loadConfig();
+      await runtime.eventLog.append({
+        id: `evt-${crypto.randomUUID()}`,
+        type: "item.started",
+        sessionId: `ci-heal-${attempt.repo}`,
+        turnId: `ci-heal-${attempt.id}`,
+        projectId: cfg.projectId,
+        agentId: "ci-healer",
+        at: attempt.at,
+        itemKind: "status",
+        status: "failed",
+        summary: `CI 自愈达上限（${attempt.attemptNumber}/${attempt.maxAttempts}），已暂停自动重试并升级人工拍板：${attempt.repo}@${attempt.branch}`,
+        payload: { ciHealAttempt: attempt, escalated: true },
+      });
+    },
+  });
+  await ciHealer.start();
 
   const server = http.createServer(async (req, res) => {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
@@ -288,6 +356,138 @@ export async function createHarnessServer(
           readExternalWatchdogIncidents(dataDir, 30),
         ]);
         sendJson(res, 200, { status, incidents }, origin);
+        return;
+      }
+
+      /* --- Budget Circuit-Breaker & Compaction --- */
+      const budgetResetMatch = /^\/budget\/([^/]+)\/reset-daily$/.exec(pathname);
+      if (req.method === "POST" && budgetResetMatch) {
+        const projectId = decodeURIComponent(budgetResetMatch[1]);
+        const snapshot = await runtime.budget.resetDailyUsage(projectId);
+        sendJson(res, 200, { snapshot }, origin);
+        return;
+      }
+
+      const budgetMatch = /^\/budget\/([^/]+)$/.exec(pathname);
+      if (budgetMatch) {
+        const projectId = decodeURIComponent(budgetMatch[1]);
+        if (req.method === "GET") {
+          const snapshot = await runtime.budget.getSnapshot(projectId);
+          sendJson(res, 200, { snapshot }, origin);
+          return;
+        }
+        if (req.method === "PUT") {
+          const patch = await readJsonBody<Partial<BudgetPolicy>>(req);
+          const snapshot = await runtime.budget.updatePolicy(projectId, patch);
+          sendJson(res, 200, { snapshot }, origin);
+          return;
+        }
+      }
+
+      /* --- Cross-Session Long-Term Memory --- */
+      const memoryItemMatch = /^\/memory\/([^/]+)\/([^/]+)$/.exec(pathname);
+      if (memoryItemMatch) {
+        const projectId = decodeURIComponent(memoryItemMatch[1]);
+        const entryId = decodeURIComponent(memoryItemMatch[2]);
+        if (req.method === "PUT") {
+          const patch = await readJsonBody<Partial<Pick<MemoryEntry, "kind" | "title" | "content" | "tags">>>(req);
+          const knownSecrets = Object.values(await keyStore.getAllSecrets());
+          const updated = await runtime.memory.update(projectId, entryId, patch, knownSecrets);
+          if (!updated) {
+            sendJson(res, 404, { error: "未找到该条长期记忆。" }, origin);
+            return;
+          }
+          sendJson(res, 200, { entry: updated }, origin);
+          return;
+        }
+        if (req.method === "DELETE") {
+          const removed = await runtime.memory.remove(projectId, entryId);
+          sendJson(res, 200, { ok: true, removed }, origin);
+          return;
+        }
+      }
+
+      const memoryProjMatch = /^\/memory\/([^/]+)$/.exec(pathname);
+      if (memoryProjMatch) {
+        const projectId = decodeURIComponent(memoryProjMatch[1]);
+        if (req.method === "GET") {
+          const entries = await runtime.memory.list(projectId);
+          sendJson(res, 200, { entries }, origin);
+          return;
+        }
+        if (req.method === "POST") {
+          const input = await readJsonBody<CreateMemoryInput>(req);
+          const knownSecrets = Object.values(await keyStore.getAllSecrets());
+          const entry = await runtime.memory.add(projectId, input, knownSecrets);
+          sendJson(res, 201, { entry }, origin);
+          return;
+        }
+      }
+
+      /* --- Parallel DAG Runs --- */
+      const dagCancelMatch = /^\/dag\/([^/]+)\/cancel$/.exec(pathname);
+      if (req.method === "POST" && dagCancelMatch) {
+        const dagId = decodeURIComponent(dagCancelMatch[1]);
+        const run = runtime.dag.cancelRun(dagId);
+        if (!run) {
+          sendJson(res, 404, { error: "未找到该并行计划。" }, origin);
+          return;
+        }
+        sendJson(res, 200, { run }, origin);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/dag") {
+        sendJson(res, 200, { runs: runtime.dag.listRuns() }, origin);
+        return;
+      }
+
+      const dagProjMatch = /^\/dag\/([^/]+)$/.exec(pathname);
+      if (req.method === "GET" && dagProjMatch) {
+        const projectId = decodeURIComponent(dagProjMatch[1]);
+        sendJson(res, 200, { runs: runtime.dag.listRuns(projectId) }, origin);
+        return;
+      }
+
+      /* --- CI Auto-Diagnosis & Self-Healing --- */
+      if (req.method === "GET" && pathname === "/ci-healer/status") {
+        const status = await ciHealer.getStatus();
+        sendJson(res, 200, { status }, origin);
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/ci-healer/config") {
+        const patch = await readJsonBody<Partial<CiHealerConfig>>(req);
+        const status = await ciHealer.updateConfig(patch);
+        sendJson(res, 200, { status }, origin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/ci-healer/poll-now") {
+        const result = await ciHealer.pollNow();
+        sendJson(res, 200, result, origin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/ci-healer/reset-attempts") {
+        const body = await readJsonBody<{ branchKey?: string }>(req);
+        const status = await ciHealer.resetAttempts(body.branchKey);
+        sendJson(res, 200, { status }, origin);
+        return;
+      }
+
+      /* --- Two-Tier Execution Sandbox --- */
+      if (req.method === "GET" && pathname === "/sandbox/status") {
+        const refresh = url.searchParams.get("refresh") === "1";
+        const status = await runtime.sandbox.getStatus(refresh);
+        sendJson(res, 200, { status }, origin);
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/sandbox/config") {
+        const patch = await readJsonBody<Partial<SandboxConfig>>(req);
+        const status = await runtime.sandbox.updateConfig(patch);
+        sendJson(res, 200, { status }, origin);
         return;
       }
 
@@ -541,10 +741,12 @@ export async function createHarnessServer(
     keyStore,
     intake,
     githubPoller,
+    ciHealer,
     port: boundPort,
     url: boundUrl,
     close: () => {
       githubPoller.stop();
+      ciHealer.stop();
       return new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
       });

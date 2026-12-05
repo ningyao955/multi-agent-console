@@ -165,6 +165,8 @@ function ToolStepIcon({ toolName }: { toolName?: string }) {
       return <GitBranch size={14} aria-hidden="true" />;
     case "delegate_task":
       return <Sparkles size={14} aria-hidden="true" />;
+    case "dispatch_parallel_plan":
+      return <GitFork size={14} aria-hidden="true" />;
     default:
       return <Wrench size={14} aria-hidden="true" />;
   }
