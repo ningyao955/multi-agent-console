@@ -11,8 +11,10 @@
 ; runtime-generated route-cache before uninstallOldVersion runs.
 
 !macro CLEAN_LEGACY_ROUTE_CACHE TARGET_DIR
-  StrCmp "${TARGET_DIR}" "" +3 0
+  StrCmp "${TARGET_DIR}" "" +5 0
     nsExec::Exec `"$SYSDIR\cmd.exe" /C rmdir /S /Q "\\?\${TARGET_DIR}\resources\next-standalone\.next\server\route-cache"`
+    Pop $0
+    nsExec::Exec `"$SYSDIR\cmd.exe" /C rmdir /S /Q "\\?\${TARGET_DIR}\resources\app\node_modules"`
     Pop $0
 !macroend
 
