@@ -122,6 +122,7 @@ export interface CreateProjectInput {
 
 export type ProjectAction =
   | { type: "create-project"; input: CreateProjectInput }
+  | { type: "delete-project"; projectId: string }
   | { type: "set-watchdog-enabled"; projectId: string; enabled: boolean }
   | { type: "set-monitor-enabled"; projectId: string; monitorType: MonitorType; enabled: boolean }
   | {
@@ -421,6 +422,8 @@ export function applyProjectAction<T extends MachineState>(state: T, action: Pro
   switch (action.type) {
     case "create-project":
       return createProject(state, action.input);
+    case "delete-project":
+      return deleteProject(state, action.projectId);
     case "set-watchdog-enabled":
       return setWatchdog(state, action.projectId, action.enabled);
     case "set-monitor-enabled":
@@ -581,6 +584,7 @@ export function applyProjectAction<T extends MachineState>(state: T, action: Pro
 export function isProjectAction(action: { type: string }): action is ProjectAction {
   return (
     action.type === "create-project" ||
+    action.type === "delete-project" ||
     action.type === "set-watchdog-enabled" ||
     action.type === "set-monitor-enabled" ||
     action.type === "patch-monitor" ||
@@ -612,6 +616,68 @@ export function isProjectAction(action: { type: string }): action is ProjectActi
     action.type === "accept-intake-task" ||
     action.type === "append-followup-message"
   );
+}
+
+function deleteProject<T extends MachineState>(state: T, projectId: string): T {
+  if (!state.projects.some((project) => project.id === projectId)) return state;
+
+  const removedSessionIds = new Set(
+    state.sessions.filter((session) => session.projectId === projectId).map((session) => session.id),
+  );
+  const removedAgentIds = new Set(
+    state.agents.filter((agent) => agent.projectId === projectId).map((agent) => agent.id),
+  );
+
+  const nextSessions = state.sessions.filter((session) => session.projectId !== projectId);
+  const nextUsage = { ...state.usage };
+  delete nextUsage[projectId];
+
+  const nextUsageUnknown = state.usageUnknownCalls ? { ...state.usageUnknownCalls } : undefined;
+  if (nextUsageUnknown) delete nextUsageUnknown[projectId];
+
+  const nextMonitorResume = { ...state.monitorResume };
+  delete nextMonitorResume[projectId];
+
+  const nextCallFailures = state.callFailures
+    ? Object.fromEntries(
+        Object.entries(state.callFailures).filter(([agentId]) => !removedAgentIds.has(agentId)),
+      )
+    : undefined;
+
+  const nextActiveTurns = state.activeTurns
+    ? Object.fromEntries(
+        Object.entries(state.activeTurns).filter(([, turn]) => turn.projectId !== projectId),
+      )
+    : undefined;
+
+  return {
+    ...state,
+    projects: state.projects.filter((project) => project.id !== projectId),
+    agents: state.agents.filter((agent) => agent.projectId !== projectId),
+    tasks: state.tasks.filter((task) => task.projectId !== projectId),
+    auths: state.auths.filter((auth) => auth.projectId !== projectId),
+    sessions: nextSessions,
+    messages: state.messages.filter((message) => !removedSessionIds.has(message.sessionId)),
+    alerts: state.alerts.filter((alert) => alert.projectId !== projectId),
+    events: state.events.filter((event) => event.projectId !== projectId),
+    traces: state.traces.filter((trace) => trace.projectId !== projectId),
+    watchdogMessages: state.watchdogMessages.filter((msg) => msg.projectId !== projectId),
+    faults: state.faults.filter((fault) => fault.projectId !== projectId),
+    ciFailures: state.ciFailures.filter((failure) => failure.projectId !== projectId),
+    usage: nextUsage,
+    ...(nextUsageUnknown ? { usageUnknownCalls: nextUsageUnknown } : {}),
+    ...(nextCallFailures ? { callFailures: nextCallFailures } : {}),
+    monitorResume: nextMonitorResume,
+    notice: state.notice?.projectId === projectId ? null : state.notice,
+    selectedSessionId:
+      state.selectedSessionId && removedSessionIds.has(state.selectedSessionId)
+        ? nextSessions[0]?.id ?? null
+        : state.selectedSessionId,
+    ...(state.harnessEvents
+      ? { harnessEvents: state.harnessEvents.filter((event) => event.projectId !== projectId) }
+      : {}),
+    ...(nextActiveTurns ? { activeTurns: nextActiveTurns } : {}),
+  };
 }
 
 function createProject<T extends MachineState>(state: T, input: CreateProjectInput): T {

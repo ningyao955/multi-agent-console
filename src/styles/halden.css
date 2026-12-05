@@ -33,6 +33,16 @@
   border-bottom: 1px solid var(--hair);
 }
 
+.console:has(.hero) .header {
+  background: linear-gradient(to bottom, rgba(5, 9, 22, 0.62) 0%, rgba(5, 9, 22, 0.16) 72%, transparent 100%);
+}
+
+.console:has(.hero) .brand-mark,
+.console:has(.hero) .trigger,
+.console:has(.hero) .plain-link {
+  text-shadow: 0 1px 10px rgba(3, 7, 18, 0.65);
+}
+
 .header button {
   background: none;
   border: 0;
@@ -463,8 +473,9 @@
 .hero {
   position: relative;
   z-index: 0;
-  height: 45vh;
-  max-height: 45vh;
+  height: 46vh;
+  min-height: 280px;
+  max-height: 440px;
   margin-top: -76px;
   overflow: hidden;
   isolation: isolate;
@@ -474,7 +485,7 @@
   position: absolute;
   inset: 0;
   z-index: -2;
-  background: var(--hero-fallback) url("/media/hero.webp") center 42% / cover no-repeat;
+  background: #081229 url("/media/starry-night.jpg") center 34% / cover no-repeat;
 }
 
 .hero::after {
@@ -483,7 +494,9 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: var(--hero-shade);
+  background:
+    linear-gradient(to bottom, rgba(4, 8, 20, 0.48) 0%, rgba(4, 8, 20, 0.08) 28%, transparent 50%),
+    linear-gradient(to top, #060b18 0%, rgba(6, 11, 24, 0.72) 22%, rgba(6, 11, 24, 0.18) 48%, transparent 72%);
 }
 
 .scroll-cue {
@@ -494,8 +507,14 @@
   display: flex;
   align-items: center;
   gap: 16px;
+  padding: 5px 15px;
+  border-radius: 999px;
+  background: rgba(6, 11, 24, 0.46);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   font-size: 13.5px;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.04em;
   color: var(--cue);
   text-shadow: var(--cue-shadow);
   animation: fadeUp 1s var(--ease) 0.9s both;

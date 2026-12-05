@@ -566,7 +566,12 @@ function DynamicHeader() {
 
   return (
     <>
-      <header className="header" id="header" ref={headerRef}>
+      <header
+        className="header"
+        id="header"
+        ref={headerRef}
+        data-in-project={projectId ? "true" : undefined}
+      >
         <div className="bar">
           <div className="logo-lockup">
             {!hero ? (

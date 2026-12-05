@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { agents, auths, demoProject, demoProjectId, messages, sessions, tasks, users } from "../fixtures";
 import { applyProjectAction, type MachineState } from "../project-machine";
 import { setProviderTransport } from "../providers";
-import { STORAGE_KEY, snapshotForStorage } from "../persist";
+import { STORAGE_KEY, coercePersisted, snapshotForStorage } from "../persist";
 import { USER_KEYS_STORAGE } from "../user-keys";
 import { setHarnessClientOverride } from "./client";
 import { setDesktopUpdaterOverride, type DesktopUpdateState } from "./updater";
@@ -1173,6 +1173,112 @@ test("Desktop UpdateBanner and ConnectionsView guide users through check, downlo
   } finally {
     await React.act(async () => root.unmount());
     setDesktopUpdaterOverride(null);
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});
+
+test("Stage 8 delete-project clears all project-scoped state and persists empty project list cleanly", () => {
+  const state = baseState();
+  const next = applyProjectAction(state, { type: "delete-project", projectId: demoProjectId });
+
+  assert.equal(next.projects.length, 0);
+  assert.equal(next.agents.length, 0);
+  assert.equal(next.tasks.length, 0);
+  assert.equal(next.auths.length, 0);
+  assert.equal(next.sessions.length, 0);
+  assert.equal(next.messages.length, 0);
+  assert.equal(next.selectedSessionId, null);
+
+  const persisted = snapshotForStorage(next);
+  const reloaded = coercePersisted(JSON.parse(JSON.stringify(persisted)), snapshotForStorage(state));
+  assert.ok(reloaded);
+  assert.equal(reloaded.projects.length, 0);
+});
+
+test("Stage 8 ProjectList two-step delete removes default demo project and SessionsView renders Grok avatars", async () => {
+  const dom = installDom("http://127.0.0.1:3000/projects");
+  setProviderTransport(
+    async () =>
+      new Response(JSON.stringify({ providers: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  setHarnessClientOverride({
+    isLocalHost: () => false,
+    probe: async () => null,
+    loadState: async () => null,
+    fetchKeyTails: async () => ({}),
+    fetchPending: async () => [],
+    subscribeEvents: (_onEvent, onStatus) => {
+      onStatus?.("web_only");
+      return () => {};
+    },
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider } = await import("../console-store");
+  const { ProjectList } = await import("../../components/projects/project-list");
+  const { SessionsView } = await import("../../components/sessions/sessions-view");
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    // 1. Verify Grok Bot mascot avatars + dark composer structure in SessionsView
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <SessionsView projectId={demoProjectId} />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+    const avatars = dom.window.document.querySelectorAll(".grok-role-avatar");
+    assert.ok(avatars.length >= 2, "Expected Grok Bot mascot avatars in left roles rail");
+    assert.ok(dom.window.document.querySelector(".grok-composer"), "Expected dark composer form");
+
+    // 2. Verify ProjectList two-step delete removes built-in demo project cleanly
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <ProjectList />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    const projectLink = dom.window.document.querySelector("a.project-link");
+    assert.equal(projectLink?.getAttribute("href"), `/projects/${demoProjectId}/sessions`);
+
+    const delTrigger = dom.window.document.querySelector(`[data-testid='delete-project-${demoProjectId}']`);
+    assert.ok(delTrigger instanceof dom.window.HTMLButtonElement);
+    assert.match(delTrigger.textContent ?? "", /删除宗门/);
+
+    // First click opens inline confirmation without deleting yet
+    await React.act(async () => {
+      delTrigger.click();
+    });
+    assert.ok(dom.window.document.querySelector("a.project-link"), "Project should still exist before confirmation");
+
+    const confirmBtn = dom.window.document.querySelector(
+      `[data-testid='confirm-delete-project-${demoProjectId}']`,
+    );
+    assert.ok(confirmBtn instanceof dom.window.HTMLButtonElement);
+
+    // Second click deletes the project and shows empty state
+    await React.act(async () => {
+      confirmBtn.click();
+    });
+
+    assert.equal(dom.window.document.querySelector("a.project-link"), null);
+    assert.match(dom.window.document.body.textContent ?? "", /尚未立宗/);
+  } finally {
+    dom.window.localStorage.clear();
+    await React.act(async () => root.unmount());
     setHarnessClientOverride(null);
     setProviderTransport(null);
     dom.window.close();

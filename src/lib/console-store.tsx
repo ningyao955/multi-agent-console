@@ -229,6 +229,18 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
 }
 
 function reduce(state: ConsoleState, action: Action): ConsoleState {
+  if (action.type === "delete-project") {
+    const next = applyProjectAction(state, action);
+    const taskStillExists = next.tasks.some((item) => item.id === state.selectedTaskId);
+    const editingDeleted = state.editing?.projectId === action.projectId;
+    const messageStillExists = next.messages.some((item) => item.id === state.selectedMessageId);
+    return {
+      ...next,
+      selectedTaskId: taskStillExists ? state.selectedTaskId : null,
+      editing: editingDeleted ? null : state.editing,
+      selectedMessageId: messageStillExists ? state.selectedMessageId : null,
+    };
+  }
   if (action.type === "retry-task") {
     const next = applyProjectAction(state, action);
     const task = next.tasks.find((item) => item.id === action.taskId);

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/console/empty-state";
@@ -28,6 +29,9 @@ import { useKeySource } from "@/components/settings/key-failure-note";
 import { planDropAgent, planRecheckAgent, planRecover } from "@/lib/provider-plans";
 import { AgentModelStatus, ModelSwitch, recheckLabel } from "@/components/projects/agent-model-status";
 import {
+  CONFIRM_DELETE_PROJECT,
+  DELETE_PROJECT,
+  DELETE_PROJECT_HINT,
   DRILL_CI,
   DRILL_RECHECK,
   DRILL_USAGE,
@@ -40,6 +44,7 @@ import {
   PERMISSION_MODE_LABEL,
   PERMISSION_MODE_TITLE,
   SCAN_ONCE,
+  THINK_AGAIN,
   WATCHDOG,
   WORKER,
   displayAgentName,
@@ -62,6 +67,7 @@ export function ProjectHome({ projectId }: { projectId: string }) {
   const { state, dispatch, hydrated } = useConsole();
   const [chatOpen, setChatOpen] = useState(false);
   const [chatText, setChatText] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const project = state.projects.find((item) => item.id === projectId);
   if (!hydrated) {
     return (
@@ -183,7 +189,7 @@ export function ProjectHome({ projectId }: { projectId: string }) {
 
   return (
     <div className="page">
-      <header className="project-head">
+      <header className="project-head project-head-row">
         <div>
           <h1 className="page-title">{project.name}</h1>
           <p className="t-md">{project.goal}</p>
@@ -192,6 +198,46 @@ export function ProjectHome({ projectId }: { projectId: string }) {
             <span>{WORKER} {workers.length} 人</span>
             <span>{WATCHDOG} {project.watchdog.enabled ? "开" : "关"}</span>
           </p>
+        </div>
+        <div className="project-head-actions">
+          {confirmDelete ? (
+            <div className="project-head-confirm" role="alert">
+              <span className="t-xs muted">{DELETE_PROJECT_HINT}</span>
+              <div className="inline-actions">
+                <Button
+                  type="button"
+                  variant="destructive-solid"
+                  size="sm"
+                  data-testid="project-home-confirm-delete"
+                  onClick={() => {
+                    dispatch({ type: "delete-project", projectId: project.id });
+                    router.push("/projects");
+                  }}
+                >
+                  {CONFIRM_DELETE_PROJECT}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  {THINK_AGAIN}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              data-testid="project-home-delete"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>{DELETE_PROJECT}</span>
+            </Button>
+          )}
         </div>
       </header>
       <p className={invariant.ok ? "t-sm muted" : "field-error"}>{invariant.detail}</p>

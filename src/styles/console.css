@@ -1559,7 +1559,7 @@ select {
 }
 
 .grok-workspace[data-progress-open="true"] {
-  grid-template-columns: 268px minmax(0, 1fr) minmax(420px, 44vw);
+  grid-template-columns: 272px minmax(0, 1fr) minmax(420px, 44vw);
 }
 
 .grok-workspace[data-progress-wide="true"] {
@@ -2664,5 +2664,841 @@ select {
   }
   .grok-progress-sidebar {
     border-left: 0;
+  }
+}
+
+/* ==========================================================================
+   Van Gogh Starry Night Homepage (/projects)
+   ========================================================================== */
+.console:has(.hero) {
+  position: relative;
+  background:
+    radial-gradient(ellipse 80% 45% at 84% 18%, rgba(250, 204, 88, 0.12), transparent 62%),
+    radial-gradient(ellipse 75% 55% at 22% 72%, rgba(37, 99, 235, 0.16), transparent 65%),
+    #060b18;
+  isolation: isolate;
+}
+
+.console:has(.hero)::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url("/media/starry-night.jpg") center 34% / cover no-repeat;
+  opacity: 0.18;
+  filter: blur(22px) saturate(135%);
+  transform: scale(1.06);
+}
+
+.starry-home-page {
+  position: relative;
+  z-index: 2;
+  margin-top: -46px;
+  padding-bottom: 56px;
+}
+
+.starry-home-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+  padding: 18px 22px;
+  border-radius: 18px;
+  background: rgba(9, 15, 34, 0.72);
+  border: 1px solid rgba(147, 197, 253, 0.22);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  box-shadow: 0 20px 44px -26px rgba(2, 6, 20, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.starry-home-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.starry-home-sub {
+  margin: 0;
+  color: rgba(219, 234, 254, 0.76);
+}
+
+.starry-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(250, 204, 88, 0.15);
+  border: 1px solid rgba(250, 204, 88, 0.36);
+  color: #fde68a;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.starry-new-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fffbeb 0%, #ffffff 55%, #dbeafe 100%);
+  color: #081229;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 8px 24px -8px rgba(250, 204, 88, 0.55);
+  transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease), filter 0.2s ease;
+}
+
+.starry-new-cta:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 28px -8px rgba(250, 204, 88, 0.72);
+  filter: brightness(1.03);
+}
+
+.starry-empty-shell {
+  padding: 28px;
+  border-radius: 18px;
+  background: rgba(9, 15, 34, 0.74);
+  border: 1px solid rgba(147, 197, 253, 0.2);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.starry-card-grid {
+  gap: 18px;
+}
+
+.starry-project-item {
+  display: flex;
+}
+
+.starry-project-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(10, 17, 38, 0.76);
+  border: 1px solid rgba(147, 197, 253, 0.2);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  box-shadow: 0 22px 46px -26px rgba(2, 6, 20, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  transition: transform 0.22s var(--ease), border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.starry-project-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(250, 204, 88, 0.5);
+  box-shadow:
+    0 26px 52px -24px rgba(2, 6, 20, 0.95),
+    0 0 0 1px rgba(250, 204, 88, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.starry-project-card[data-confirming="true"] {
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.starry-project-card .team-card.project-link {
+  flex: 1;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 20px 20px 16px;
+  gap: 11px;
+}
+
+.starry-project-card .team-card.project-link:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.starry-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.starry-card-name {
+  font-size: 17px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: 0.01em;
+}
+
+.starry-enter-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(250, 204, 88, 0.14);
+  border: 1px solid rgba(250, 204, 88, 0.34);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.starry-project-card:hover .starry-enter-pill {
+  background: rgba(250, 204, 88, 0.24);
+  transform: translate(1px, -1px);
+}
+
+.starry-card-goal {
+  color: rgba(226, 232, 240, 0.84);
+  line-height: 1.55;
+  min-height: 2.8em;
+}
+
+.starry-card-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.starry-lead-seal {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(147, 197, 253, 0.35);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.starry-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(226, 232, 240, 0.88);
+  font-size: 12px;
+}
+
+.starry-card-meta {
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: auto;
+  color: rgba(191, 219, 254, 0.74);
+  font-size: 12.5px;
+}
+
+.starry-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.starry-pending-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.18);
+  color: #fde68a;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.project-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(4, 8, 20, 0.36);
+}
+
+.project-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(203, 213, 225, 0.8);
+  font-size: 12.5px;
+  text-decoration: none;
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.project-foot-link:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.project-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(203, 213, 225, 0.72);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.project-delete-btn:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.project-delete-confirm-bar {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.project-delete-hint {
+  color: #fecaca;
+  line-height: 1.4;
+}
+
+.project-delete-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.project-delete-confirm-btn,
+.project-delete-cancel-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.project-delete-confirm-btn {
+  border: 1px solid #ef4444;
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.project-delete-confirm-btn:hover {
+  background: #b91c1c;
+}
+
+.project-delete-cancel-btn {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+}
+
+.project-delete-cancel-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.project-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.project-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.project-head-confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 7%, var(--g-panel));
+}
+
+/* ==========================================================================
+   Grok Bot Role Mascot Avatars
+   ========================================================================== */
+.grok-role-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.12));
+}
+
+.grok-role-avatar.is-coral {
+  color: #f03e52;
+}
+.grok-role-avatar.is-orange {
+  color: #f57c20;
+}
+.grok-role-avatar.is-cocoa {
+  color: #8a6544;
+}
+.grok-role-avatar.is-cobalt {
+  color: #1689fc;
+}
+.grok-role-avatar.is-magenta {
+  color: #eb1d84;
+}
+.grok-role-avatar.is-emerald {
+  color: #10b958;
+}
+.grok-role-avatar.is-vermilion {
+  color: #f96b1f;
+}
+.grok-role-avatar.is-indigo {
+  color: #6366f1;
+}
+.grok-role-avatar.is-teal {
+  color: #0d9488;
+}
+
+.grok-role-preview {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* ==========================================================================
+   Project Workspace Light Theme (Grok Bot White UI + Dark Charcoal Composer)
+   ========================================================================== */
+.console:has(.header[data-in-project="true"]),
+.console:has(.grok-workspace) {
+  --halden-ink: #ffffff;
+  --panel: rgba(255, 255, 255, 0.94);
+  --panel-solid: #ffffff;
+  --panel-menu: #ffffff;
+  --line: #e6e8ec;
+  --hover: #eef0f3;
+  --text: #14171a;
+  --soft: #4b5563;
+  --on-light: #ffffff;
+  --card-veil: #f7f8fa;
+  --cta: #17181c;
+  --cta-hover: #2d3039;
+  --menu-btn-bg: rgba(15, 23, 42, 0.06);
+
+  --g-app: #ffffff;
+  --g-panel: #ffffff;
+  --g-rail: #f7f8fa;
+  --ink: #14171a;
+  --muted: #6b7280;
+  --faint: #6b7280;
+  --hair: #e6e8ec;
+  --hair-strong: #d1d5db;
+  --control-border: #d1d5db;
+  --rule-zhu: #e6e8ec;
+  --action: #2563eb;
+  --action-hover: #1d4ed8;
+  --on-action: #ffffff;
+  --hover-ink: #eef0f3;
+  --selected: #e7eaef;
+  --shadow-float: 0 20px 46px -18px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.06);
+
+  --status-draft: #64748b;
+  --status-active: #2563eb;
+  --status-pending-auth: #b45309;
+  --status-blocked: #dc2626;
+  --status-pending-review: #4f46e5;
+  --status-done: #15803d;
+  --status-rejected: #64748b;
+  --status-scope: #1d4ed8;
+  --amber-solid: #d97706;
+  --danger: #dc2626;
+  --seal: #dc2626;
+
+  --background: #ffffff;
+  --foreground: #14171a;
+  --card: #ffffff;
+  --card-foreground: #14171a;
+  --popover: #ffffff;
+  --popover-foreground: #14171a;
+  --primary: #17181c;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f4f6;
+  --secondary-foreground: #14171a;
+  --muted-foreground: #6b7280;
+  --accent: #eef0f3;
+  --accent-foreground: #14171a;
+  --destructive: #dc2626;
+  --border: #d1d5db;
+  --input: #d1d5db;
+  --ring: #17181c;
+
+  background: #ffffff;
+  color: #14171a;
+}
+
+.console:has(.header[data-in-project="true"]) .header,
+.console:has(.grok-workspace) .header {
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom: 1px solid #e6e8ec;
+}
+
+.console:has(.header[data-in-project="true"]) .header-back-btn,
+.console:has(.grok-workspace) .header-back-btn {
+  background: #f3f4f6;
+  border-color: #d8dde5;
+  color: #14171a;
+}
+
+.console:has(.header[data-in-project="true"]) .header-back-btn:hover,
+.console:has(.grok-workspace) .header-back-btn:hover {
+  background: #e5e7eb;
+  border-color: #cbd5e1;
+}
+
+.console:has(.header[data-in-project="true"]) .update-banner,
+.console:has(.grok-workspace) .update-banner {
+  background: linear-gradient(90deg, #eff6ff, #f8fafc);
+  border-bottom: 1px solid #bfdbfe;
+  color: #0f172a;
+}
+
+.console:has(.header[data-in-project="true"]) .update-progress-track,
+.console:has(.grok-workspace) .update-progress-track {
+  background: rgba(15, 23, 42, 0.1);
+}
+
+/* Grok Bot Left Roles Rail (Light #f7f8fa) */
+.console:has(.grok-workspace) .grok-roles-rail,
+.console:has(.grok-workspace) .grok-rail-foot,
+.console:has(.grok-workspace) .grok-mobile-switch {
+  background: #f7f8fa;
+}
+
+.console:has(.grok-workspace) .grok-roles-rail {
+  border-right: 1px solid #e6e8ec;
+}
+
+.console:has(.grok-workspace) .grok-role-btn {
+  padding: 10px 10px;
+  border-radius: 12px;
+  border-color: transparent;
+}
+
+.console:has(.grok-workspace) .grok-role-btn:hover {
+  background: #eef0f3;
+}
+
+.console:has(.grok-workspace) .grok-role-btn[aria-current="true"] {
+  background: #e7eaef;
+  border-color: transparent;
+}
+
+.console:has(.grok-workspace) .grok-role-title-row strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: #14171a;
+}
+
+.console:has(.grok-workspace) .grok-role-tag {
+  background: #eceef2;
+  border-color: transparent;
+  color: #525866;
+}
+
+.console:has(.grok-workspace) .grok-role-preview {
+  color: #7a828f;
+}
+
+.console:has(.grok-workspace) .grok-dot.is-ok,
+.console:has(.grok-workspace) .grok-dot.is-busy {
+  background: #2563eb;
+}
+
+.console:has(.grok-workspace) .grok-dot.is-busy {
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+}
+
+.console:has(.grok-workspace) .grok-count-pill {
+  background: #e5e7eb;
+  color: #1f2937;
+}
+
+.console:has(.grok-workspace) .grok-count-pill.is-warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.console:has(.grok-workspace) .grok-count-pill.is-alert {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.console:has(.grok-workspace) .grok-engine-strip {
+  background: #ffffff;
+  border-color: #e6e8ec;
+}
+
+/* Grok Bot Center Pure White Chat Stage */
+.console:has(.grok-workspace) .grok-chat-stage,
+.console:has(.grok-workspace) .grok-chat-head {
+  background: #ffffff;
+}
+
+.console:has(.grok-workspace) .grok-chat-head {
+  border-bottom: 1px solid #eceef2;
+}
+
+.console:has(.grok-workspace) .grok-chat-feed {
+  padding: 24px 28px;
+  scrollbar-color: rgba(15, 23, 42, 0.2) transparent;
+}
+
+.console:has(.grok-workspace) .grok-chat-feed::-webkit-scrollbar-thumb,
+.console:has(.grok-workspace) .grok-roles-scroll::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.console:has(.grok-workspace) .grok-chat-feed::-webkit-scrollbar-thumb:hover,
+.console:has(.grok-workspace) .grok-roles-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.34);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.console:has(.grok-workspace) .grok-chat-feed-inner {
+  gap: 14px;
+}
+
+.console:has(.grok-workspace) .grok-welcome {
+  background: #f7f8fa;
+  border-color: #dde1e7;
+  color: #14171a;
+}
+
+/* Light gray agent bubbles & Dark charcoal user bubbles (Grok Bot style) */
+.console:has(.grok-workspace) .grok-bubble.is-agent {
+  align-self: flex-start;
+  max-width: min(84%, 680px);
+  background: #f2f3f5;
+  border: 1px solid #eceef2;
+  border-radius: 18px 18px 18px 6px;
+  padding: 13px 16px;
+  color: #14171a;
+}
+
+.console:has(.grok-workspace) .grok-bubble.is-user {
+  align-self: flex-end;
+  max-width: min(76%, 600px);
+  background: #17181c;
+  border: 1px solid #17181c;
+  border-radius: 18px 18px 6px 18px;
+  padding: 12px 16px;
+  color: #ffffff;
+  box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.28);
+}
+
+.console:has(.grok-workspace) .grok-bubble.is-user .message-body {
+  color: #ffffff;
+}
+
+.console:has(.grok-workspace) .grok-bubble.is-user .muted,
+.console:has(.grok-workspace) .grok-bubble.is-user time {
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.console:has(.grok-workspace) .grok-bubble.is-user .role-chip {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.console:has(.grok-workspace) .grok-tool-card {
+  background: #f7f8fa;
+  border-color: #e4e7ec;
+  color: #1f2937;
+}
+
+.console:has(.grok-workspace) .grok-inline-approval {
+  background: #ffffff;
+  border-color: #f59e0b;
+  box-shadow: 0 8px 24px -14px rgba(15, 23, 42, 0.16);
+}
+
+.console:has(.grok-workspace) .grok-inline-approval[data-risk="high"] {
+  border-color: #dc2626;
+}
+
+.console:has(.grok-workspace) .grok-worker-card {
+  background: #f7f8fa;
+  border-color: #e6e8ec;
+}
+
+/* Dark Charcoal Bottom Composer Bar contrasting clearly against pure white canvas */
+.console:has(.grok-workspace) .grok-composer-wrap {
+  background: linear-gradient(to top, #ffffff 84%, rgba(255, 255, 255, 0));
+  border-top: 0;
+  padding: 10px 24px 18px;
+}
+
+.console:has(.grok-workspace) .grok-composer,
+.console:has(.grok-workspace) .grok-worker-footer {
+  background: #18191e;
+  border: 1px solid #2b2e38;
+  border-radius: 18px;
+  padding: 12px 15px;
+  color: #f8fafc;
+  box-shadow: 0 14px 32px -12px rgba(15, 23, 42, 0.36), 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+
+.console:has(.grok-workspace) .grok-composer:focus-within {
+  border-color: #464c5f;
+  box-shadow: 0 16px 36px -12px rgba(15, 23, 42, 0.44), 0 0 0 3px rgba(24, 25, 30, 0.1);
+}
+
+.console:has(.grok-workspace) .grok-composer-input {
+  color: #ffffff !important;
+  caret-color: #ffffff;
+}
+
+.console:has(.grok-workspace) .grok-composer-input:disabled {
+  opacity: 0.92;
+}
+
+.console:has(.grok-workspace) .grok-composer-input::placeholder {
+  color: rgba(255, 255, 255, 0.64);
+}
+
+.console:has(.grok-workspace) .grok-composer-bar .muted,
+.console:has(.grok-workspace) .grok-worker-footer .muted {
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.console:has(.grok-workspace) .grok-composer-bar strong {
+  color: #fde68a;
+}
+
+.console:has(.grok-workspace) .grok-composer .field-error {
+  color: #fca5a5;
+}
+
+.console:has(.grok-workspace) .grok-composer .grok-send-pill,
+.console:has(.grok-workspace) .grok-worker-footer .grok-send-pill {
+  background: #ffffff;
+  color: #14171a;
+  border-color: #ffffff;
+  font-weight: 600;
+}
+
+.console:has(.grok-workspace) .grok-composer .grok-send-pill:hover:not(:disabled),
+.console:has(.grok-workspace) .grok-worker-footer .grok-send-pill:hover:not(:disabled) {
+  background: #e5e7eb;
+}
+
+.console:has(.grok-workspace) .grok-composer .grok-send-pill:disabled {
+  background: #2c2f3a;
+  color: #8c93a3;
+  border-color: #363a47;
+  opacity: 1;
+}
+
+/* Light-Mode Right Collapsible Work Progress Mind Map */
+.console:has(.grok-workspace) .grok-progress-rail {
+  background: #f7f8fa;
+  border-left: 1px solid #e6e8ec;
+}
+
+.console:has(.grok-workspace) .grok-progress-sidebar {
+  background: #ffffff;
+  border-left: 1px solid #e6e8ec;
+}
+
+.console:has(.grok-workspace) .mm-summary,
+.console:has(.grok-workspace) .mm-inspector {
+  background: #f7f8fa;
+}
+
+.console:has(.grok-workspace) .mm-progress-track {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.console:has(.grok-workspace) .mm-canvas-scroll {
+  background-color: #f8fafc;
+  background-image: radial-gradient(rgba(15, 23, 42, 0.12) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.console:has(.grok-workspace) .mm-edge path {
+  stroke: rgba(15, 23, 42, 0.22);
+}
+
+.console:has(.grok-workspace) .mm-edge circle {
+  fill: rgba(15, 23, 42, 0.34);
+}
+
+.console:has(.grok-workspace) .mm-node {
+  background: #ffffff;
+  border-color: #e2e8f0;
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.18);
+}
+
+.console:has(.grok-workspace) .mm-node.is-level-0 {
+  background: linear-gradient(145deg, #eff6ff, #ffffff);
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+.console:has(.grok-workspace) .mm-node.is-level-1 {
+  background: #f8fafc;
+}
+
+.console:has(.grok-workspace) .mm-branch-toggle {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #14171a;
+}
+
+.console:has(.grok-workspace) .mm-node-badge,
+.console:has(.grok-workspace) .mm-stat-pill {
+  background: #f1f5f9;
+  border-color: #e2e8f0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console:has(.hero)::before {
+    filter: none;
+    transform: none;
+  }
+  .starry-home-head,
+  .starry-project-card,
+  .starry-empty-shell {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
