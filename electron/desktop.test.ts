@@ -275,4 +275,14 @@ test("NSIS installer config, Electron exit hook, and prepare-electron prevent Wi
   assert.match(mainTs, /"route-cache"/);
   assert.match(prepareScript, /MAX_STANDALONE_RELATIVE_PATH/);
   assert.match(prepareScript, /route-cache/);
+
+  // Ensure bloated unused resources/app/node_modules (20k+ files) is excluded from NSIS
+  // and cleaned from legacy installs before upgrade so the NSIS progress bar cannot stall.
+  const afterPackCjs = readFileSync(path.join(rootDir, "scripts", "after-pack.cjs"), "utf8");
+  assert.match(builderYml, /!node_modules\/\*\*\/\*/);
+  assert.match(afterPackCjs, /unusedAppNodeModules/);
+  assert.match(
+    installerNsh,
+    /rmdir \/S \/Q "\\\\\?\\\$\{TARGET_DIR\}\\resources\\app\\node_modules"/,
+  );
 });
