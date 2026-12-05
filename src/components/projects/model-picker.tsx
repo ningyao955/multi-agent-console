@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useId, useState, useSyncExternalStore } from "react";
 import { Input } from "@/components/ui/input";
 import { useKeySource } from "@/components/settings/key-failure-note";
+import { useOptionalConsole } from "@/lib/console-store";
+import { checkHarnessProviderModel } from "@/lib/harness/client";
 import { agentKeyLine } from "@/lib/key-status-copy";
 import { OFFICIAL_PROVIDERS } from "@/lib/providers/official";
 import { subscribeUserKeys, userKeyToken } from "@/lib/user-keys";
@@ -38,6 +40,8 @@ export function ModelPicker({
   model: ModelBinding;
   onChange: (model: ModelBinding) => void;
 }) {
+  const consoleCtx = useOptionalConsole();
+  const useHarnessCheck = consoleCtx?.state.harnessStatus === "connected";
   const hintId = useId();
   const source = useKeySource(model.provider);
   const keyLine = agentKeyLine(model, source);
@@ -54,16 +58,19 @@ export function ModelPicker({
     setChecking(true);
     setPending(1);
     try {
+      const now = new Date().toISOString();
       onChange(
-        await checkModel(
-          {
-            provider: item.provider,
-            modelId: item.modelId,
-            channel: item.channel,
-            credentialRef: item.credentialRef,
-          },
-          new Date().toISOString(),
-        ),
+        useHarnessCheck && item.channel === "api_key"
+          ? await checkHarnessProviderModel(item.provider, item.modelId, now)
+          : await checkModel(
+              {
+                provider: item.provider,
+                modelId: item.modelId,
+                channel: item.channel,
+                credentialRef: item.credentialRef,
+              },
+              now,
+            ),
       );
     } finally {
       setChecking(false);
@@ -77,16 +84,19 @@ export function ModelPicker({
     setChecking(true);
     setPending(1);
     try {
+      const now = new Date().toISOString();
       onChange(
-        await checkModel(
-          {
-            provider: customProvider,
-            modelId,
-            channel: "api_key",
-            credentialRef: `key:${customProvider}`,
-          },
-          new Date().toISOString(),
-        ),
+        useHarnessCheck
+          ? await checkHarnessProviderModel(customProvider, modelId, now)
+          : await checkModel(
+              {
+                provider: customProvider,
+                modelId,
+                channel: "api_key",
+                credentialRef: `key:${customProvider}`,
+              },
+              now,
+            ),
       );
     } finally {
       setChecking(false);
@@ -171,6 +181,7 @@ function ModelGroup({
   selectedKey: string;
   onChoose: (item: CatalogItem) => void | Promise<void>;
 }) {
+  const consoleCtx = useOptionalConsole();
   const stored = useSyncExternalStore(
     subscribeUserKeys,
     () => OFFICIAL_PROVIDERS.map((provider) => `${provider}:${userKeyToken(provider)}`).join(","),
@@ -183,8 +194,9 @@ function ModelGroup({
         {items.map((item) => {
           const key = `${item.channel}:${item.provider}:${item.modelId}`;
           const id = `${name}-${key}`;
+          const hasLocalKey = consoleCtx?.localKeyTails?.[item.provider]?.present === true;
           return (
-            <label key={key} className="model-option" data-ready={item.ready ? "true" : "false"}>
+            <label key={key} className="model-option" data-ready={item.ready || hasLocalKey ? "true" : "false"}>
               <input
                 id={id}
                 type="radio"
@@ -197,7 +209,7 @@ function ModelGroup({
               </span>
               <span className="t-sm">
                 {modelChoiceLabel(item)}
-                {item.channel === "api_key" && !item.ready && stored.includes(`${item.provider}:absent`) ? "（缺密钥）" : ""}
+                {item.channel === "api_key" && !item.ready && !hasLocalKey && stored.includes(`${item.provider}:absent`) ? "（缺密钥）" : ""}
               </span>
             </label>
           );

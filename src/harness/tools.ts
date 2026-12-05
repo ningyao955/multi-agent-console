@@ -170,7 +170,7 @@ const DISPATCH_PARALLEL_PLAN_SCHEMA: ToolSchema = {
       maxConcurrency: { type: "number", description: "最大同时运行子弟数（1-6，默认 3）" },
       autoMerge: {
         type: "boolean",
-        description: "全部子任务办结后是否自动把各子弟 worktree 分支合并到集成分支，默认 true",
+        description: "全部子任务办结后是否申请将各子弟 worktree 分支合并到集成分支，默认 false；即使设为 true，合并前也必须经过用户批阅放行",
       },
       nodes: {
         type: "array",
@@ -263,7 +263,7 @@ function truncateOutput(text: string, maxBytes: number): string {
 export async function executeBuiltinTool(
   toolName: Exclude<
     ToolName,
-    "delegate_task" | "dispatch_parallel_plan" | "ask_user_question" | "budget_override"
+    "delegate_task" | "dispatch_parallel_plan" | "merge_dag_branches" | "ask_user_question" | "budget_override"
   >,
   args: Record<string, unknown>,
   ctx: ToolExecContext,

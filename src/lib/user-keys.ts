@@ -62,7 +62,11 @@ export function subscribeUserKeys(listener: () => void) {
 }
 
 function writeAll(storage: Storage, records: Record<string, StoredUserKey>) {
-  storage.setItem(USER_KEYS_STORAGE, JSON.stringify(records));
+  if (Object.keys(records).length === 0) {
+    storage.removeItem(USER_KEYS_STORAGE);
+  } else {
+    storage.setItem(USER_KEYS_STORAGE, JSON.stringify(records));
+  }
   emit();
 }
 
@@ -90,6 +94,12 @@ export function clearUserKey(provider: string) {
   const storage = memory();
   if (!storage) return;
   const records = readAll(storage);
+  if (!(provider in records)) {
+    if (storage.getItem(USER_KEYS_STORAGE) === "{}") {
+      storage.removeItem(USER_KEYS_STORAGE);
+    }
+    return;
+  }
   delete records[provider];
   writeAll(storage, records);
 }

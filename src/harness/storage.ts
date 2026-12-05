@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { HarnessKeyTailMap, LegacyImportResult, StorageMeta } from "@/lib/harness/protocol";
@@ -6,13 +8,300 @@ import { classifyUserKey, isOfficialProvider, OFFICIAL_PROVIDERS } from "@/lib/p
 import { keyTail } from "@/lib/user-keys";
 import { defaultMonitors } from "@/lib/domain/project";
 
+export type KeyEncryptionScheme =
+  | "dpapi-aes-256-gcm"
+  | "keychain-aes-256-gcm"
+  | "libsecret-aes-256-gcm"
+  | "aes-256-gcm";
+
+export interface MasterKeyMaterial {
+  key: Buffer;
+  scheme: KeyEncryptionScheme;
+}
+
+export interface MasterKeyProvider {
+  loadOrCreate(): Promise<MasterKeyMaterial>;
+}
+
 interface StoredKeyRecord {
   secret: string;
   tail: string | null;
   updatedAt: string;
 }
 
+interface EncryptedKeyRecord {
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  tail: string | null;
+  updatedAt: string;
+}
+
+interface EncryptedKeyFileV2 {
+  version: 2;
+  scheme: KeyEncryptionScheme;
+  keys: Record<string, EncryptedKeyRecord>;
+}
+
 type KeyFileShape = Record<string, StoredKeyRecord>;
+
+const KEY_FILE_VERSION = 2 as const;
+const DPAPI_PREFIX = "dpapi-v1:";
+const LOCAL_KEY_PREFIX = "local-v1:";
+const OS_TOOL_TIMEOUT_MS = 10_000;
+
+function runProcessWithStdin(
+  command: string,
+  args: string[],
+  stdinText: string,
+  timeoutMs = OS_TOOL_TIMEOUT_MS,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    const child = spawn(command, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        // Ignore kill error
+      }
+      resolve({ ok: false, stdout, stderr: "timeout" });
+    }, timeoutMs);
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: false, stdout, stderr: err.message });
+    });
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+    if (child.stdin) {
+      child.stdin.end(stdinText, "utf8");
+    }
+  });
+}
+
+async function dpapiProtect(rawKey: Buffer): Promise<string | null> {
+  const script =
+    "Add-Type -AssemblyName System.Security; " +
+    "$b64 = [Console]::In.ReadToEnd().Trim(); " +
+    "$raw = [Convert]::FromBase64String($b64); " +
+    "$enc = [System.Security.Cryptography.ProtectedData]::Protect($raw, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); " +
+    "[Console]::Out.Write([Convert]::ToBase64String($enc))";
+  const res = await runProcessWithStdin(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    rawKey.toString("base64"),
+  );
+  return res.ok && res.stdout.length > 0 ? res.stdout : null;
+}
+
+async function dpapiUnprotect(protectedB64: string): Promise<Buffer | null> {
+  const script =
+    "Add-Type -AssemblyName System.Security; " +
+    "$b64 = [Console]::In.ReadToEnd().Trim(); " +
+    "$enc = [Convert]::FromBase64String($b64); " +
+    "$raw = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); " +
+    "[Console]::Out.Write([Convert]::ToBase64String($raw))";
+  const res = await runProcessWithStdin(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    protectedB64.trim(),
+  );
+  if (!res.ok || !res.stdout) return null;
+  const buf = Buffer.from(res.stdout, "base64");
+  return buf.length === 32 ? buf : null;
+}
+
+function keychainServiceName(dataDir: string): string {
+  const hash = crypto.createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 12);
+  return `yishitang-master-key-${hash}`;
+}
+
+async function atomicWriteText(filePath: string, text: string, mode = 0o600): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  await writeFile(tmpPath, text, { encoding: "utf8", mode });
+  await rename(tmpPath, filePath);
+}
+
+export function createDefaultMasterKeyProvider(
+  dataDir: string,
+  platform: NodeJS.Platform = process.platform,
+): MasterKeyProvider {
+  const masterKeyPath = path.join(dataDir, ".master.key");
+  const service = keychainServiceName(dataDir);
+
+  return {
+    async loadOrCreate(): Promise<MasterKeyMaterial> {
+      // 1. Windows: native DPAPI ProtectedData (CurrentUser) wrapping a 32-byte master key.
+      if (platform === "win32") {
+        try {
+          const existing = (await readFile(masterKeyPath, "utf8")).trim();
+          if (existing.startsWith(DPAPI_PREFIX)) {
+            const raw = await dpapiUnprotect(existing.slice(DPAPI_PREFIX.length));
+            if (raw) return { key: raw, scheme: "dpapi-aes-256-gcm" };
+            throw new Error("无法通过 Windows DPAPI 解密本机主密钥。");
+          }
+          if (existing.startsWith(LOCAL_KEY_PREFIX)) {
+            const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
+            if (raw.length === 32) {
+              const upgraded = await dpapiProtect(raw);
+              if (upgraded) {
+                await atomicWriteText(masterKeyPath, `${DPAPI_PREFIX}${upgraded}\n`, 0o600);
+                return { key: raw, scheme: "dpapi-aes-256-gcm" };
+              }
+              return { key: raw, scheme: "aes-256-gcm" };
+            }
+          }
+        } catch (error) {
+          if ((error as { code?: string }).code !== "ENOENT") {
+            throw error;
+          }
+        }
+
+        const fresh = crypto.randomBytes(32);
+        const protectedB64 = await dpapiProtect(fresh);
+        if (protectedB64) {
+          await atomicWriteText(masterKeyPath, `${DPAPI_PREFIX}${protectedB64}\n`, 0o600);
+          return { key: fresh, scheme: "dpapi-aes-256-gcm" };
+        }
+        await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
+        return { key: fresh, scheme: "aes-256-gcm" };
+      }
+
+      // 2. macOS: login Keychain via `security` CLI (stdin mode avoids leaking key in argv).
+      if (platform === "darwin") {
+        const found = await runProcessWithStdin(
+          "security",
+          ["find-generic-password", "-s", service, "-a", "yishitang", "-w"],
+          "",
+        );
+        if (found.ok && found.stdout) {
+          const raw = Buffer.from(found.stdout.trim(), "base64");
+          if (raw.length === 32) return { key: raw, scheme: "keychain-aes-256-gcm" };
+        }
+        // Check local fallback file before generating a brand-new key.
+        try {
+          const existing = (await readFile(masterKeyPath, "utf8")).trim();
+          if (existing.startsWith(LOCAL_KEY_PREFIX)) {
+            const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
+            if (raw.length === 32) return { key: raw, scheme: "aes-256-gcm" };
+          }
+        } catch {
+          // Proceed to generate
+        }
+        const fresh = crypto.randomBytes(32);
+        const stored = await runProcessWithStdin(
+          "security",
+          ["-i"],
+          `add-generic-password -U -s ${service} -a yishitang -w ${fresh.toString("base64")}\n`,
+        );
+        if (stored.ok) {
+          return { key: fresh, scheme: "keychain-aes-256-gcm" };
+        }
+        await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
+        return { key: fresh, scheme: "aes-256-gcm" };
+      }
+
+      // 3. Linux: libsecret (`secret-tool`) when available, else 0600 local master key file.
+      if (platform === "linux") {
+        const found = await runProcessWithStdin(
+          "secret-tool",
+          ["lookup", "service", service, "account", "yishitang"],
+          "",
+        );
+        if (found.ok && found.stdout) {
+          const raw = Buffer.from(found.stdout.trim(), "base64");
+          if (raw.length === 32) return { key: raw, scheme: "libsecret-aes-256-gcm" };
+        }
+        try {
+          const existing = (await readFile(masterKeyPath, "utf8")).trim();
+          if (existing.startsWith(LOCAL_KEY_PREFIX)) {
+            const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
+            if (raw.length === 32) return { key: raw, scheme: "aes-256-gcm" };
+          }
+        } catch {
+          // Proceed to generate
+        }
+        const fresh = crypto.randomBytes(32);
+        const stored = await runProcessWithStdin(
+          "secret-tool",
+          ["store", "--label=Yishitang Key Vault", "service", service, "account", "yishitang"],
+          fresh.toString("base64"),
+        );
+        if (stored.ok) {
+          return { key: fresh, scheme: "libsecret-aes-256-gcm" };
+        }
+        await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
+        return { key: fresh, scheme: "aes-256-gcm" };
+      }
+
+      // 4. Other platforms: 0600 local master key file + AES-256-GCM.
+      try {
+        const existing = (await readFile(masterKeyPath, "utf8")).trim();
+        if (existing.startsWith(LOCAL_KEY_PREFIX)) {
+          const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
+          if (raw.length === 32) return { key: raw, scheme: "aes-256-gcm" };
+        }
+      } catch {
+        // Generate new key
+      }
+      const fresh = crypto.randomBytes(32);
+      await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
+      return { key: fresh, scheme: "aes-256-gcm" };
+    },
+  };
+}
+
+function encryptSecret(provider: string, secret: string, key: Buffer): { iv: string; tag: string; ciphertext: string } {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(`yishitang:key:v2:${provider}`, "utf8"));
+  const encrypted = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString("base64"),
+    tag: tag.toString("base64"),
+    ciphertext: encrypted.toString("base64"),
+  };
+}
+
+function decryptSecret(provider: string, rec: EncryptedKeyRecord, key: Buffer): string | null {
+  try {
+    const iv = Buffer.from(rec.iv, "base64");
+    const tag = Buffer.from(rec.tag, "base64");
+    const ciphertext = Buffer.from(rec.ciphertext, "base64");
+    if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) return null;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(Buffer.from(`yishitang:key:v2:${provider}`, "utf8"));
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return classifyUserKey(plain) === "present" ? plain : null;
+  } catch {
+    return null;
+  }
+}
 
 const EMPTY_FALLBACK: PersistFallback = {
   users: [],
@@ -35,10 +324,7 @@ const EMPTY_FALLBACK: PersistFallback = {
 };
 
 async function atomicWriteJson(filePath: string, data: unknown, mode = 0o600): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode });
-  await rename(tmpPath, filePath);
+  await atomicWriteText(filePath, `${JSON.stringify(data, null, 2)}\n`, mode);
 }
 
 async function readJsonSafe<T>(filePath: string): Promise<T | null> {
@@ -54,12 +340,36 @@ function isAllowedKeySlot(provider: string): boolean {
   return isOfficialProvider(provider) || provider === "github";
 }
 
+function isEncryptedKeyFileV2(raw: unknown): raw is EncryptedKeyFileV2 {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const candidate = raw as Partial<EncryptedKeyFileV2>;
+  return candidate.version === KEY_FILE_VERSION && Boolean(candidate.keys) && typeof candidate.keys === "object";
+}
+
 export class LocalKeyStore {
   readonly filePath: string;
+  private readonly masterKeyProvider: MasterKeyProvider;
+  private masterKeyPromise: Promise<MasterKeyMaterial> | null = null;
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options?: { masterKeyProvider?: MasterKeyProvider }) {
     this.filePath = path.join(dataDir, "keys.json");
+    this.masterKeyProvider = options?.masterKeyProvider ?? createDefaultMasterKeyProvider(dataDir);
+  }
+
+  private getMasterKey(): Promise<MasterKeyMaterial> {
+    if (!this.masterKeyPromise) {
+      this.masterKeyPromise = this.masterKeyProvider.loadOrCreate().catch((error) => {
+        this.masterKeyPromise = null;
+        throw error;
+      });
+    }
+    return this.masterKeyPromise;
+  }
+
+  async getEncryptionScheme(): Promise<KeyEncryptionScheme> {
+    const mat = await this.getMasterKey();
+    return mat.scheme;
   }
 
   private async enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -71,21 +381,81 @@ export class LocalKeyStore {
     return run;
   }
 
+  private async writeEncryptedRecords(records: KeyFileShape): Promise<void> {
+    const { key, scheme } = await this.getMasterKey();
+    const encryptedKeys: Record<string, EncryptedKeyRecord> = {};
+    for (const [provider, entry] of Object.entries(records)) {
+      if (!isAllowedKeySlot(provider) || classifyUserKey(entry.secret) !== "present") continue;
+      const box = encryptSecret(provider, entry.secret, key);
+      encryptedKeys[provider] = {
+        ...box,
+        tail: entry.tail ?? keyTail(entry.secret),
+        updatedAt: entry.updatedAt,
+      };
+    }
+    const payload: EncryptedKeyFileV2 = {
+      version: KEY_FILE_VERSION,
+      scheme,
+      keys: encryptedKeys,
+    };
+    await atomicWriteJson(this.filePath, payload, 0o600);
+  }
+
   private async readAllInternal(): Promise<KeyFileShape> {
     const parsed = await readJsonSafe<unknown>(this.filePath);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const clean: KeyFileShape = {};
+
+    // Encrypted v2 format
+    if (isEncryptedKeyFileV2(parsed)) {
+      const { key } = await this.getMasterKey();
+      const clean: KeyFileShape = {};
+      for (const [provider, value] of Object.entries(parsed.keys)) {
+        if (!isAllowedKeySlot(provider) || !value || typeof value !== "object") continue;
+        const rec = value as Partial<EncryptedKeyRecord>;
+        if (
+          typeof rec.iv !== "string" ||
+          typeof rec.tag !== "string" ||
+          typeof rec.ciphertext !== "string"
+        ) {
+          continue;
+        }
+        const plain = decryptSecret(
+          provider,
+          {
+            iv: rec.iv,
+            tag: rec.tag,
+            ciphertext: rec.ciphertext,
+            tail: typeof rec.tail === "string" ? rec.tail : null,
+            updatedAt: typeof rec.updatedAt === "string" ? rec.updatedAt : new Date().toISOString(),
+          },
+          key,
+        );
+        if (!plain) continue;
+        clean[provider] = {
+          secret: plain,
+          tail: typeof rec.tail === "string" ? rec.tail : keyTail(plain),
+          updatedAt: typeof rec.updatedAt === "string" ? rec.updatedAt : new Date().toISOString(),
+        };
+      }
+      return clean;
+    }
+
+    // Legacy v1 plaintext format: read and transparently migrate on disk to encrypted v2!
+    const migrated: KeyFileShape = {};
     for (const [provider, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!isAllowedKeySlot(provider) || !value || typeof value !== "object") continue;
       const rec = value as Partial<StoredKeyRecord>;
       if (typeof rec.secret !== "string" || classifyUserKey(rec.secret) !== "present") continue;
-      clean[provider] = {
+      migrated[provider] = {
         secret: rec.secret,
         tail: typeof rec.tail === "string" ? rec.tail : keyTail(rec.secret),
         updatedAt: typeof rec.updatedAt === "string" ? rec.updatedAt : new Date().toISOString(),
       };
     }
-    return clean;
+    if (Object.keys(migrated).length > 0) {
+      await this.writeEncryptedRecords(migrated);
+    }
+    return migrated;
   }
 
   async listTails(): Promise<HarnessKeyTailMap> {
@@ -137,7 +507,7 @@ export class LocalKeyStore {
         tail,
         updatedAt: new Date().toISOString(),
       };
-      await atomicWriteJson(this.filePath, records, 0o600);
+      await this.writeEncryptedRecords(records);
     });
     return { provider, present: true, tail };
   }
@@ -148,7 +518,7 @@ export class LocalKeyStore {
       const records = await this.readAllInternal();
       if (!(provider in records)) return;
       delete records[provider];
-      await atomicWriteJson(this.filePath, records, 0o600);
+      await this.writeEncryptedRecords(records);
     });
   }
 

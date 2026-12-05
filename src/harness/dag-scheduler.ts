@@ -208,11 +208,25 @@ export interface DagSchedulerOptions {
   onUpdate?: (state: DagRunState) => Promise<void> | void;
 }
 
+export interface DagMergeGateInfo {
+  dagId: string;
+  branches: string[];
+  repoRoot: string;
+}
+
+export interface DagExecuteOptions {
+  /** Optional approval gate invoked before git merge runs when plan.autoMerge is true. */
+  beforeMerge?: (info: DagMergeGateInfo) => Promise<{ approved: boolean; reason?: string }>;
+}
+
 export class DagScheduler {
   private readonly dataDir: string;
   private readonly workspaceRoot: string;
   private readonly onUpdate?: (state: DagRunState) => Promise<void> | void;
-  private readonly runs = new Map<string, { state: DagRunState; controller: AbortController }>();
+  private readonly runs = new Map<
+    string,
+    { state: DagRunState; controller: AbortController; repoRoot?: string }
+  >();
 
   constructor(options: DagSchedulerOptions) {
     this.dataDir = path.resolve(options.dataDir);
@@ -241,10 +255,31 @@ export class DagScheduler {
     return structuredClone(entry.state);
   }
 
+  async mergeRun(dagId: string): Promise<DagRunState | null> {
+    const entry = this.runs.get(dagId);
+    if (!entry) return null;
+    const branches = entry.state.nodes
+      .filter((n) => n.status === "completed" && typeof n.workspaceBranch === "string" && n.workspaceBranch.trim())
+      .map((n) => n.workspaceBranch!.trim());
+    const repoRoot = entry.repoRoot ?? this.workspaceRoot;
+    entry.state.mergeResult = await mergeDagBranches({
+      dataDir: this.dataDir,
+      dagId,
+      repoRoot,
+      branches,
+    });
+    entry.state.updatedAt = new Date().toISOString();
+    if (this.onUpdate) {
+      await this.onUpdate(structuredClone(entry.state));
+    }
+    return structuredClone(entry.state);
+  }
+
   async executePlan(
     plan: DagPlanInput,
     executor: (args: DagNodeExecArgs) => Promise<DagNodeExecResult>,
     externalSignal?: AbortSignal,
+    options?: DagExecuteOptions,
   ): Promise<DagRunState> {
     const validation = validateDagPlan(plan.nodes);
     if (!validation.ok) {
@@ -326,7 +361,11 @@ export class DagScheduler {
               });
               wsDir = wsInfo.workspaceDir;
               wsBranch = wsInfo.branchName;
-              if (wsInfo.repoRoot) repoRootForMerge = wsInfo.repoRoot;
+              if (wsInfo.repoRoot) {
+                repoRootForMerge = wsInfo.repoRoot;
+                const entry = this.runs.get(dagId);
+                if (entry) entry.repoRoot = wsInfo.repoRoot;
+              }
             }
             nodeState.workspaceDir = wsDir;
             nodeState.workspaceBranch = wsBranch;
@@ -444,12 +483,41 @@ export class DagScheduler {
         completedBranches.length > 0 &&
         repoRootForMerge
       ) {
-        runState.mergeResult = await mergeDagBranches({
-          dataDir: this.dataDir,
-          dagId,
-          repoRoot: repoRootForMerge,
-          branches: completedBranches,
-        });
+        let canMerge = true;
+        let deniedReason = "";
+        if (options?.beforeMerge) {
+          const gate = await options.beforeMerge({
+            dagId,
+            branches: [...completedBranches],
+            repoRoot: repoRootForMerge,
+          });
+          canMerge = gate.approved === true;
+          deniedReason = gate.reason ?? "";
+        }
+        if (canMerge) {
+          runState.mergeResult = await mergeDagBranches({
+            dataDir: this.dataDir,
+            dagId,
+            repoRoot: repoRootForMerge,
+            branches: completedBranches,
+          });
+        } else {
+          runState.mergeResult = {
+            attempted: false,
+            ok: false,
+            mergedBranches: [],
+            message:
+              deniedReason ||
+              `未批准合并，已保留 ${completedBranches.length} 条子弟分支供人工查看：${completedBranches.join(", ")}。`,
+          };
+        }
+      } else if (!controller.signal.aborted && completedBranches.length > 0) {
+        runState.mergeResult = {
+          attempted: false,
+          ok: true,
+          mergedBranches: [],
+          message: `已关闭自动合并，保留 ${completedBranches.length} 条子弟分支待查验后手动合并：${completedBranches.join(", ")}。`,
+        };
       }
 
       runState.finishedAt = new Date().toISOString();

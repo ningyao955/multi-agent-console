@@ -108,7 +108,21 @@ function describeToolAction(
         title: "宗主发起并行 DAG 调度",
         summary: `并行协作计划「${String(args.title ?? "并行差事")}」（${nodeCount} 个节点）`,
         scope: "多位子弟将在各自独立 worktree 中并发执行，高危工具调用仍逐项受权限矩阵控制。",
-        impact: "可显著加速多模块并行开发与自动集成分支合并。",
+        impact: "默认仅保留各子弟独立分支，合并至集成分支前必须经用户批阅确认。",
+      };
+    }
+    case "merge_dag_branches": {
+      const branches = Array.isArray(args.branches)
+        ? args.branches.map((b) => String(b)).filter(Boolean)
+        : [];
+      const targetBranch = String(args.targetIntegrationBranch ?? `yishitang/dag-${String(args.dagId ?? "")}`);
+      return {
+        risk: "high",
+        actionType: "merge",
+        title: "合并并行子弟分支",
+        summary: `将 ${branches.length} 条分支（${truncateString(branches.join(", ") || "无", 120)}）合并至集成分支 ${targetBranch}`,
+        scope: `隔离集成分支 ${targetBranch}（不直接改动主工作区检出目录）`,
+        impact: "将在隔离工作区执行 git merge --no-ff；请先核对各子弟分支改动后再决定是否放行。",
       };
     }
     case "budget_override":
@@ -205,7 +219,11 @@ export function evaluatePermission(
 ): PermissionEvaluation {
   const details = describeToolAction(toolName, args);
 
-  if (toolName === "ask_user_question" || toolName === "budget_override") {
+  if (
+    toolName === "ask_user_question" ||
+    toolName === "budget_override" ||
+    toolName === "merge_dag_branches"
+  ) {
     return { decision: "ask", ...details };
   }
 

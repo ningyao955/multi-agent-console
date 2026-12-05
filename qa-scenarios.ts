@@ -1,9 +1,9 @@
 import * as F from "./src/lib/fixtures";
 import type { Task } from "./src/lib/domain";
 import { applyProjectAction as A, guardDispatch, type CreateProjectInput, type MachineState } from "./src/lib/project-machine";
-import { checkBindingSync } from "./src/lib/providers";
+import { checkBindingSync, clearCredentialSecrets, listCatalog } from "./src/lib/providers";
 import { defaultMonitors, serializeProjectData, DEFAULT_CHECK_INTERVAL } from "./src/lib/domain/project";
-import { planUninstallCli } from "./src/lib/provider-plans";
+import { planDropAgent } from "./src/lib/provider-plans";
 import { projectDataLeaksSecret, saveApiKey } from "./src/lib/providers";
 import { NOTIFY_LEAD, NOTIFY_USER } from "./src/lib/ui-terms";
 
@@ -15,19 +15,24 @@ const ok = (c: boolean, m: string) => {
 const base: MachineState = { users:F.users, agents:F.agents, tasks:F.tasks, auths:F.auths, sessions:F.sessions, messages:F.messages,
   projects:[F.demoProject], alerts:[], events:[], traces:[], watchdogMessages:[], faults:[], ciFailures:[], emittedKeys:[], usage:{}, monitorResume:{}, dispatchError:null, notice:null, selectedSessionId:null };
 const now = new Date().toISOString();
-const claude = checkBindingSync({provider:"claude",modelId:"claude-sonnet",channel:"cli"}, now);
-const codex = checkBindingSync({provider:"codex",modelId:"codex",channel:"cli"}, now);
+
+ok(listCatalog().every((item) => item.channel === "api_key"), "0 catalog contains HTTP API entries only (no dead CLI entries)");
+
+clearCredentialSecrets();
+saveApiKey("anthropic", "sk-ant-qa-scenario-4821");
+const readyAnthropic = checkBindingSync({provider:"anthropic",modelId:"claude-sonnet",channel:"api_key"}, now);
+const missingCli = checkBindingSync({provider:"codex",modelId:"codex",channel:"cli"}, now);
 const oai = checkBindingSync({provider:"openai",modelId:"gpt-4.1",channel:"api_key"}, now);
-console.log("codex", codex.availability, "openai", oai.availability);
+console.log("readyAnthropic", readyAnthropic.availability, "missingCli", missingCli.availability, "openai", oai.availability);
 const mk = (extra: Partial<CreateProjectInput> = {}): CreateProjectInput => ({
   projectId: "p1",
   name: "P",
   goal: "G",
   ownerUserId: "user-duty",
-  lead: { name: "L", duty: "负责", model: claude },
+  lead: { name: "L", duty: "负责", model: readyAnthropic },
   workers: [],
   watchdogEnabled: true,
-  watchdogModel: claude,
+  watchdogModel: readyAnthropic,
   checkInterval: DEFAULT_CHECK_INTERVAL,
   escalation: "both",
   monitors: defaultMonitors(),
@@ -36,7 +41,7 @@ const mk = (extra: Partial<CreateProjectInput> = {}): CreateProjectInput => ({
 });
 
 // 3/12: reducer refuses unavailable
-let s = A(base, {type:"create-project", input: mk({lead:{name:"L",duty:"",model:codex}})});
+let s = A(base, {type:"create-project", input: mk({lead:{name:"L",duty:"",model:missingCli}})});
 ok(!s.projects.find(p=>p.id==="p1"), "3 lead missing_cli -> not created");
 s = A(base, {type:"create-project", input: mk({watchdogModel:oai})});
 ok(!s.projects.find(p=>p.id==="p1"), "12 watchdog missing_key -> not created");
@@ -54,7 +59,7 @@ ok(!!firstMsg && firstMsg.role==="负责人", "step6 lead first message: "+first
 ok(p.monitors.filter(m=>m.enabled).map(m=>m.type).join()==="progress,drift,auth_pending,outbound,error", "1 defaults five on");
 
 // 4 workers
-const s4 = A(base, {type:"create-project", input: mk({projectId:"p4", workers:[{name:"W",duty:"写作",model:claude}]})});
+const s4 = A(base, {type:"create-project", input: mk({projectId:"p4", workers:[{name:"W",duty:"写作",model:readyAnthropic}]})});
 const p4 = s4.projects.find(x=>x.id==="p4")!; const w = s4.agents.find(a=>a.id===p4.workerAgentIds[0])!;
 ok(w.reportsTo===p4.leadAgentId && w.canTalkToUser===false, "4 worker reportsTo lead & canTalkToUser false");
 
@@ -103,12 +108,13 @@ const task: Task = { id:"new", goal:"x", role:"执行", ownerId:"user-duty", art
 const g = guardDispatch(s9, task);
 ok(!g.ok && !!g.state.dispatchError, "9 rejected: "+g.state.dispatchError);
 
-// 11 uninstall CLI
-const plan = planUninstallCli("claude", s.agents, now);
+// 11 drop API provider ref -> agent blocked, model preserved, error event emitted
+const leadBeforeDrop = s.agents.find(a=>a.id===leadId)!;
+const plan = planDropAgent(leadBeforeDrop, s.agents, now)!;
 const s11 = A(s, {type:"apply-availability", ...plan});
 const lead11 = s11.agents.find(a=>a.id===leadId)!;
 ok(lead11.runtime==="blocked", "11 blocked");
-ok(lead11.model!.modelId==="claude-sonnet" && lead11.model!.provider==="claude", "11 model unchanged");
+ok(lead11.model!.modelId==="claude-sonnet" && lead11.model!.provider==="anthropic", "11 model unchanged");
 ok(s11.events.some(e=>e.projectId==="p1"&&e.ruleType==="error"&&e.subjectId===leadId), "11 error event");
 // 11 with error monitor off
 let s11b = A(s, {type:"set-monitor-enabled", projectId:"p1", monitorType:"error", enabled:false});
@@ -118,7 +124,7 @@ console.log("INFO 11 error monitor off -> events added:", s11b.events.length-ev1
 // 8 secret
 saveApiKey("openai","sk-test-SECRET-9999");
 const snap = serializeProjectData(p, s.agents);
-ok(!projectDataLeaksSecret(snap) && !JSON.stringify(s).includes("sk-test-SECRET-9999") && !JSON.stringify(s).includes("mock-anthropic-key-4821"), "8 no plaintext key in project data/state");
+ok(!projectDataLeaksSecret(snap) && !JSON.stringify(s).includes("sk-test-SECRET-9999") && !JSON.stringify(s).includes("sk-ant-qa-scenario-4821"), "8 no plaintext key in project data/state");
 
 // B drift: rejected twice / 2x estimate?
 const s13 = A(s, {type:"construct-monitor", projectId:"p1", monitorType:"drift"});

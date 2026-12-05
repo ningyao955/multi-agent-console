@@ -425,6 +425,18 @@ export async function createHarnessServer(
       }
 
       /* --- Parallel DAG Runs --- */
+      const dagMergeMatch = /^\/dag\/([^/]+)\/merge$/.exec(pathname);
+      if (req.method === "POST" && dagMergeMatch) {
+        const dagId = decodeURIComponent(dagMergeMatch[1]);
+        const run = await runtime.dag.mergeRun(dagId);
+        if (!run) {
+          sendJson(res, 404, { error: "未找到该并行计划。" }, origin);
+          return;
+        }
+        sendJson(res, 200, { run }, origin);
+        return;
+      }
+
       const dagCancelMatch = /^\/dag\/([^/]+)\/cancel$/.exec(pathname);
       if (req.method === "POST" && dagCancelMatch) {
         const dagId = decodeURIComponent(dagCancelMatch[1]);

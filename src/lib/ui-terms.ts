@@ -119,7 +119,7 @@ export const KEY_REPLACE = "替换";
 export const KEY_CLEAR = "清除";
 export const KEY_CANCEL = "作罢";
 export const KEY_BROWSER_NOTE = "密钥只存在本浏览器，不上传保存。换浏览器或清除浏览器数据后需要重填。";
-export const KEY_LOCAL_NOTE = "密钥仅保存在本机 ~/.yishitang/keys.json（不上传、不打印、不写日志），重启桌面版无需重填。";
+export const KEY_LOCAL_NOTE = "密钥经系统钥匙串 / Windows DPAPI 与 AES-256-GCM 加密后仅保存在本机 ~/.yishitang/keys.json（不明文落盘、不写浏览器缓存、不写日志），重启桌面版无需重填。";
 export const KEY_PLACEHOLDER = "粘贴密钥";
 export const KEY_CLEAR_ALL = "全部清除";
 export const KEY_CLEARED = "已清除。";
@@ -209,6 +209,13 @@ export const PERMISSION_MODE_HINT = {
   delegate: "读写、网页抓取与常规命令代为放行；高危命令与 GitHub 写操作仍需批阅。",
   full_access: "本会话或门人所有内置工具直接放行（请谨慎使用）。",
 } as const;
+export const FULL_ACCESS_CONFIRM_TITLE = "高危确认：开启「完全访问」模式";
+export const FULL_ACCESS_CONFIRM_DESC =
+  "切至「完全访问」后，文件写入、本机命令执行与外部抓取将跳过批阅直接放行（仅保留预算熔断、拍板提问与 DAG 分支合并批阅）。确认开启？";
+export const FULL_ACCESS_CONFIRM_BTN = "确认开启完全访问";
+export const FULL_ACCESS_BANNER_TEXT =
+  "当前处于「完全访问」高危模式：文件写入、本机命令与外部调用将跳过批阅自动放行。";
+export const FULL_ACCESS_EXIT_BTN = "切回询问模式";
 export const PAUSE_TURN = "暂停";
 export const RESUME_TURN = "继续";
 export const CANCEL_TURN = "中止";
@@ -249,7 +256,7 @@ export const STRUCTURED_QUESTION_HINT = "需要你拍板选择：";
 
 export const GITHUB_POLLER_TITLE = "GitHub 自动轮询";
 export const GITHUB_POLLER_MODERN = "GitHub Poller";
-export const GITHUB_POLLER_NOTE = "定时拉取指定仓库的新 Issue / PR 与评论，直接送入上方接单观察或自动接单流程；Token 仅存本机 keys.json。";
+export const GITHUB_POLLER_NOTE = "定时拉取指定仓库的新 Issue / PR 与评论，直接送入上方接单观察或自动接单流程；Token 经加密仅存本机 keys.json。";
 export const WORKTREE_TITLE = "隔离工作区与分支";
 export const WORKTREE_MODERN = "Git Worktree";
 export const WORKTREE_NOTE = "主工作区为 Git 仓库时，每笔差事自动检出独立 git worktree 分支；非 Git 目录自动回退为独立隔离目录。";

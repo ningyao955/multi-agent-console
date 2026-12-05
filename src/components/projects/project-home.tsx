@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Trash2 } from "lucide-react";
+import { AlertTriangle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/console/empty-state";
@@ -35,6 +35,10 @@ import {
   DRILL_CI,
   DRILL_RECHECK,
   DRILL_USAGE,
+  FULL_ACCESS_BANNER_TEXT,
+  FULL_ACCESS_CONFIRM_BTN,
+  FULL_ACCESS_CONFIRM_DESC,
+  FULL_ACCESS_EXIT_BTN,
   LEAD,
   NOTIFY_BOTH,
   NOTIFY_LEAD_ONLY,
@@ -559,6 +563,7 @@ function BotCard({
   const model = agent.model;
   const role = agent.projectRole;
   const [pending, setPending] = useState(false);
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
   const source = useKeySource(model?.provider ?? "");
   const keyLine = agentKeyLine(model, source);
   const permMode = agent.permissionMode ?? "ask";
@@ -572,7 +577,9 @@ function BotCard({
       </header>
       {agent.duty ? <span className="t-sm muted">职司：{agent.duty}</span> : null}
       <span className="mono">{model ? `${model.provider} / ${model.modelId}` : "未绑定"}</span>
-      <span className="t-sm muted">{model?.channel === "cli" ? "本机 CLI" : "API Key"}</span>
+      <span className="t-sm muted">
+        {model?.channel === "cli" ? "已废弃 CLI（请换用 API Key）" : "API Key"}
+      </span>
       <span className={agent.runtime === "blocked" ? "field-error" : "t-sm"}>
         {keyLine?.line ?? botStatusLine(agent, { forWatchdog: role === "watchdog" })}
         {keyLine?.showLink ? (
@@ -597,13 +604,19 @@ function BotCard({
             className="console-control"
             value={permMode}
             title={PERMISSION_MODE_HINT[permMode]}
-            onChange={(event) =>
+            onChange={(event) => {
+              const nextMode = event.target.value as PermissionMode;
+              if (nextMode === "full_access" && permMode !== "full_access") {
+                setConfirmFullAccess(true);
+                return;
+              }
+              setConfirmFullAccess(false);
               dispatch({
                 type: "set-agent-permission-mode",
                 agentId: agent.id,
-                permissionMode: event.target.value as PermissionMode,
-              })
-            }
+                permissionMode: nextMode,
+              });
+            }}
           >
             {PERMISSION_MODES.map((mode) => (
               <option key={mode} value={mode}>
@@ -611,6 +624,65 @@ function BotCard({
               </option>
             ))}
           </select>
+          {confirmFullAccess ? (
+            <div
+              className="full-access-confirm is-compact"
+              role="alertdialog"
+              data-testid={`confirm-full-access-card-${agent.id}`}
+            >
+              <p className="t-xs">{FULL_ACCESS_CONFIRM_DESC}</p>
+              <div className="inline-actions">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  data-testid={`confirm-full-access-${agent.id}`}
+                  onClick={() => {
+                    dispatch({
+                      type: "set-agent-permission-mode",
+                      agentId: agent.id,
+                      permissionMode: "full_access",
+                    });
+                    setConfirmFullAccess(false);
+                  }}
+                >
+                  {FULL_ACCESS_CONFIRM_BTN}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid={`cancel-full-access-${agent.id}`}
+                  onClick={() => setConfirmFullAccess(false)}
+                >
+                  取消
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {permMode === "full_access" ? (
+            <div
+              className="full-access-banner is-compact"
+              role="status"
+              data-testid={`full-access-banner-${agent.id}`}
+            >
+              <span className="t-xs">
+                <AlertTriangle size={13} aria-hidden="true" /> {FULL_ACCESS_BANNER_TEXT}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid={`exit-full-access-${agent.id}`}
+                onClick={() =>
+                  dispatch({
+                    type: "set-agent-permission-mode",
+                    agentId: agent.id,
+                    permissionMode: "ask",
+                  })
+                }
+              >
+                {FULL_ACCESS_EXIT_BTN}
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
       <div className="card-actions">

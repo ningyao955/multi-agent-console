@@ -197,3 +197,63 @@ test("Harness HTTP storage routes persist state/keys, check models, and run turn
     }
   });
 });
+
+test("LocalKeyStore encrypts keys.json at rest, auto-migrates v1 plaintext, and rejects AAD slot swap", async () => {
+  await withTempDir(async (dir) => {
+    const store = new LocalKeyStore(dir);
+    await store.saveKey("openai", SECRET_CANARY);
+
+    const diskRaw = await readFile(store.filePath, "utf8");
+    assert.equal(diskRaw.includes(SECRET_CANARY), false, "keys.json on disk must never contain plaintext secret");
+    const parsed = JSON.parse(diskRaw) as {
+      version: number;
+      scheme: string;
+      keys: Record<string, { iv: string; tag: string; ciphertext: string; tail: string }>;
+    };
+    assert.equal(parsed.version, 2);
+    if (process.platform === "win32") {
+      assert.equal(parsed.scheme, "dpapi-aes-256-gcm");
+    }
+    assert.ok(parsed.keys.openai?.ciphertext);
+    assert.equal(parsed.keys.openai?.tail, "7654");
+
+    // A brand-new store instance pointing at the same dataDir must decrypt via OS-protected master key.
+    const reopened = new LocalKeyStore(dir);
+    assert.equal(await reopened.getSecret("openai"), SECRET_CANARY);
+
+    // Tampering by copying openai's ciphertext into deepseek's slot must fail AAD verification.
+    parsed.keys.deepseek = { ...parsed.keys.openai };
+    await writeFile(store.filePath, JSON.stringify(parsed, null, 2), "utf8");
+    assert.equal(await reopened.getSecret("deepseek"), null);
+    assert.equal(await reopened.getSecret("openai"), SECRET_CANARY);
+  });
+
+  // Legacy v1 plaintext auto-migration test
+  await withTempDir(async (dir) => {
+    const legacyPlainSecret = "sk-legacy-v1-plaintext-556677";
+    const keyFilePath = path.join(dir, "keys.json");
+    await writeFile(
+      keyFilePath,
+      JSON.stringify(
+        {
+          anthropic: {
+            secret: legacyPlainSecret,
+            tail: "6677",
+            updatedAt: "2026-11-01T00:00:00.000Z",
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const store = new LocalKeyStore(dir);
+    assert.equal(await store.getSecret("anthropic"), legacyPlainSecret);
+
+    const migratedDisk = await readFile(keyFilePath, "utf8");
+    assert.equal(migratedDisk.includes(legacyPlainSecret), false, "legacy v1 plaintext must be rewritten as encrypted v2");
+    const migratedObj = JSON.parse(migratedDisk) as { version: number };
+    assert.equal(migratedObj.version, 2);
+  });
+});

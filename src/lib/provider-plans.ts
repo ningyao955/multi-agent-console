@@ -37,27 +37,7 @@ export function planDropAgent(agent: Agent, agents: Agent[], now: string) {
   };
 }
 
-export function planUninstallCli(provider: string, agents: Agent[], now: string) {
-  getProviderAdapter().uninstallCli(provider);
-  const affected = agents.filter(
-    (agent) => agent.model?.channel === "cli" && agent.model.provider === provider,
-  );
-  const updates = recheck(affected, now);
-  return {
-    updates,
-    blockIds: updates.filter((item) => item.availability !== "ok").map((item) => item.agentId),
-  };
-}
-
-export function planInstallCli(provider: string, agents: Agent[], now: string) {
-  getProviderAdapter().installCli(provider);
-  const affected = agents.filter(
-    (agent) => agent.model?.channel === "cli" && agent.model.provider === provider,
-  );
-  return { updates: recheck(affected, now), blockIds: [] as string[] };
-}
-
-/** Availability only. Does not repair a drilled-down CLI ref. */
+/** Availability only. Does not repair a drilled-down ref. */
 export function planRecheckAgent(agent: Agent, now: string) {
   if (!agent.model) return null;
   const checked = checkBindingSync(
@@ -91,7 +71,10 @@ export function planRecover(agent: Agent, now: string) {
   return { availability: checked.availability, checkedAt: checked.checkedAt };
 }
 
-/** Recheck every saved binding against the live vault and CLI set. Does not change model identity. */
+/**
+ * Recheck legacy non-API bindings on refresh without hitting remote HTTP APIs.
+ * Active HTTP API bindings are checked explicitly by the user or Harness.
+ */
 export function planRecheckAll(agents: Agent[], now: string) {
   const updates = recheck(
     agents.filter((agent) => agent.model?.channel === "cli"),

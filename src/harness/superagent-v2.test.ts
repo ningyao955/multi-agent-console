@@ -15,6 +15,7 @@ import {
 import { DagScheduler, mergeDagBranches, validateDagPlan } from "./dag-scheduler";
 import type { FetchLike, LoopMessage } from "./llm-client";
 import { MemoryStore } from "./memory";
+import { evaluatePermission } from "./permissions";
 import {
   buildDockerRunArgs,
   buildSanitizedEnv,
@@ -671,5 +672,187 @@ test("Harness HTTP server exposes /budget, /memory, /dag, /ci-healer, and /sandb
   } finally {
     await server.close();
     await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("DAG merge_dag_branches always requires approval and dispatch_parallel_plan defaults autoMerge to false", async () => {
+  for (const mode of ["ask", "auto_edit", "delegate", "full_access"] as const) {
+    const evalRes = evaluatePermission(
+      "merge_dag_branches",
+      { dagId: "dag-test", branches: ["yishitang/a", "yishitang/b"] },
+      mode,
+    );
+    assert.equal(evalRes.decision, "ask", `merge_dag_branches must ask in ${mode} mode`);
+    assert.equal(evalRes.risk, "high");
+    assert.equal(evalRes.actionType, "merge");
+  }
+
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "yishitang-dag-gate-"));
+  const repoDir = path.join(tmpDir, "repo");
+  const dataDir = path.join(tmpDir, "data");
+  await import("node:fs/promises").then((fs) => fs.mkdir(repoDir, { recursive: true }));
+
+  try {
+    initTempGitRepo(repoDir);
+    await writeFile(path.join(repoDir, "README.md"), "# gate\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+    // 1. When autoMerge is omitted, HarnessRuntime must NOT auto-merge branches.
+    let callStep = 0;
+    const defaultNoMergeFetch: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: { role: string }[] };
+      callStep += 1;
+      // Lead's first call dispatches a 1-node DAG without autoMerge specified.
+      if (callStep === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc-dag-default",
+                      type: "function",
+                      function: {
+                        name: "dispatch_parallel_plan",
+                        arguments: JSON.stringify({
+                          title: "默认不合并测试",
+                          nodes: [{ id: "n1", title: "节点1", workerId: WORKER_A.id, goal: "回报完成" }],
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 40 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      // Worker or Lead final reply
+      const isWorker = (body.messages ?? []).length <= 2;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: isWorker ? "子弟完成" : "宗主汇总完成" } }],
+          usage: { prompt_tokens: 80, completion_tokens: 30 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const runtime1 = new HarnessRuntime({
+      dataDir: path.join(dataDir, "r1"),
+      workspaceRoot: repoDir,
+      fetchImpl: defaultNoMergeFetch,
+    });
+    const started1 = await runtime1.startTurn(
+      {
+        projectId: "proj-gate",
+        sessionId: "sess-gate-1",
+        agent: LEAD_AGENT,
+        workers: [WORKER_A],
+        userText: "启动并行节点",
+        permissionMode: "delegate",
+      },
+      { keysByProvider: { openai: "sk-test-gate-1234" } },
+    );
+    assert.equal(await runtime1.waitForTurn(started1.turnId), "completed");
+    const runs1 = runtime1.dag.listRuns("proj-gate");
+    assert.equal(runs1.length, 1);
+    assert.equal(runs1[0]?.mergeResult?.attempted, false, "autoMerge must default to false");
+
+    // 2. When autoMerge: true IS explicitly passed, merge must wait for user approval (even in full_access!).
+    let callStep2 = 0;
+    const autoMergeFetch: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: { role: string }[] };
+      callStep2 += 1;
+      if (callStep2 === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc-dag-merge",
+                      type: "function",
+                      function: {
+                        name: "dispatch_parallel_plan",
+                        arguments: JSON.stringify({
+                          title: "请求合并测试",
+                          autoMerge: true,
+                          nodes: [{ id: "m1", title: "合并节点", workerId: WORKER_A.id, goal: "回报完成" }],
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 40 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const isWorker = (body.messages ?? []).length <= 2;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: isWorker ? "子弟完成" : "已收到拒绝合并结果" } }],
+          usage: { prompt_tokens: 80, completion_tokens: 30 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const server = await createHarnessServer({
+      port: 0,
+      dataDir: path.join(dataDir, "r2"),
+      workspaceRoot: repoDir,
+      fetchImpl: autoMergeFetch,
+    });
+    try {
+      const mergeRequests: string[] = [];
+      server.runtime.eventLog.subscribe((event) => {
+        if (event.type === "request.opened" && event.toolName === "merge_dag_branches") {
+          mergeRequests.push(event.requestId);
+          // Reject the automatic merge request to confirm git merge is blocked.
+          server.runtime.resolveRequest(event.requestId, { decision: "rejected" });
+        }
+      });
+
+      const started2 = await server.runtime.startTurn(
+        {
+          projectId: "proj-gate-2",
+          sessionId: "sess-gate-2",
+          agent: { ...LEAD_AGENT, permissionMode: "full_access" },
+          workers: [WORKER_A],
+          userText: "启动并请求合并",
+          permissionMode: "full_access",
+        },
+        { keysByProvider: { openai: "sk-test-gate-5678" } },
+      );
+      assert.equal(await server.runtime.waitForTurn(started2.turnId), "completed");
+      assert.equal(mergeRequests.length, 1, "merge_dag_branches must open an approval request even in full_access");
+      const runs2 = server.runtime.dag.listRuns("proj-gate-2");
+      assert.equal(runs2[0]?.mergeResult?.attempted, false, "rejected merge must NOT execute git merge");
+      assert.equal(runs2[0]?.mergeResult?.ok, false);
+
+      // Explicit manual merge via POST /dag/:dagId/merge succeeds after inspection.
+      const manualRes = await fetch(`${server.url}/dag/${encodeURIComponent(runs2[0]!.dagId)}/merge`, {
+        method: "POST",
+      });
+      assert.equal(manualRes.status, 200);
+      const manualBody = (await manualRes.json()) as { run: { mergeResult?: { attempted: boolean; ok: boolean } } };
+      assert.equal(manualBody.run.mergeResult?.attempted, true);
+      assert.equal(manualBody.run.mergeResult?.ok, true);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }
 });

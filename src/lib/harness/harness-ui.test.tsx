@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { createRequire } from "node:module";
 import { agents, auths, demoProject, demoProjectId, messages, sessions, tasks, users } from "../fixtures";
 import { applyProjectAction, type MachineState } from "../project-machine";
-import { setProviderTransport } from "../providers";
+import { credentialViews, listCatalog, setProviderTransport } from "../providers";
 import { STORAGE_KEY, coercePersisted, snapshotForStorage } from "../persist";
 import { USER_KEYS_STORAGE } from "../user-keys";
 import { setHarnessClientOverride } from "./client";
@@ -448,6 +448,10 @@ test("ConnectionsView offers one-click legacy localStorage import when connected
       );
     });
 
+    const clearCheckbox = dom.window.document.querySelector("[data-testid='clear-legacy-checkbox']");
+    assert.ok(clearCheckbox instanceof dom.window.HTMLInputElement);
+    assert.equal(clearCheckbox.checked, true, "clear-legacy-after-import checkbox must default to checked");
+
     const importBtn = dom.window.document.querySelector("[data-testid='import-legacy-btn']");
     assert.ok(importBtn instanceof dom.window.HTMLButtonElement);
     assert.equal(importBtn.textContent, IMPORT_LEGACY_BTN);
@@ -457,6 +461,11 @@ test("ConnectionsView offers one-click legacy localStorage import when connected
     });
 
     assert.deepEqual(importedPayloadKeys, ["openai"]);
+    assert.equal(
+      dom.window.localStorage.getItem(USER_KEYS_STORAGE),
+      null,
+      "legacy localStorage keys must be cleared after migration",
+    );
     assert.match(
       dom.window.document.querySelector("[data-testid='legacy-imported-note']")?.textContent ?? "",
       new RegExp(IMPORT_LEGACY_DONE),
@@ -1488,6 +1497,211 @@ test("Stage 9 SuperagentV2Panels renders Budget, Memory, CI Healer, and Sandbox 
       dom.window.document.querySelector("[data-testid='ci-healer-status-line']")?.textContent ?? "",
       /触发自愈 1/,
     );
+  } finally {
+    dom.window.localStorage.clear();
+    await React.act(async () => root.unmount());
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});
+
+test("Security Audit UI: desktop KeyPanel skips localStorage, full_access requires confirmation + banner, and CLI catalog is gone", async () => {
+  // 1. Verify dead CLI catalog options are completely removed from listCatalog() & credentialViews().
+  assert.equal(
+    listCatalog().some((item) => item.channel === "cli"),
+    false,
+    "listCatalog() must contain zero CLI entries",
+  );
+  assert.equal(
+    credentialViews().some((item) => item.channel === "cli"),
+    false,
+    "credentialViews() must contain zero CLI entries",
+  );
+
+  // 2. Verify connected desktop KeyPanel writes ONLY to Harness (not localStorage) and checks via Harness.
+  const dom = installDom("http://127.0.0.1:3000/settings/connections");
+  const savedToHarness: { provider: string; secret: string }[] = [];
+  const checkedViaHarness: { provider: string; modelId: string }[] = [];
+  let webCheckCalled = false;
+  let harnessTails: Record<string, { present: boolean; tail: string | null }> = {};
+
+  setProviderTransport(async (url) => {
+    if (url.includes("/api/providers/check")) {
+      webCheckCalled = true;
+    }
+    return new Response(
+      JSON.stringify({
+        providers: ["openai", "anthropic", "deepseek", "google"].map((provider) => ({
+          provider,
+          sharedAvailable: false,
+        })),
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  });
+
+  setHarnessClientOverride({
+    isLocalHost: () => true,
+    probe: async () => ({
+      ok: true,
+      service: "yishitang-harness",
+      version: "0.3.1",
+      workspaceRoot: "/tmp/ws",
+      dataDir: "/home/user/.yishitang",
+      activeTurns: 0,
+      pendingRequests: 0,
+    }),
+    loadState: async () => ({
+      exists: false,
+      state: null,
+      meta: { schemaVersion: 1, importedLegacyAt: "2026-12-01T00:00:00.000Z" },
+      dataDir: "/home/user/.yishitang",
+    }),
+    fetchKeyTails: async () => ({ ...harnessTails }),
+    saveKey: async (provider, secret) => {
+      savedToHarness.push({ provider, secret });
+      const tail = secret.trim().slice(-4);
+      harnessTails = { ...harnessTails, [provider]: { present: true, tail } };
+      return { present: true, tail };
+    },
+    checkProviderModel: async (provider, modelId, now) => {
+      checkedViaHarness.push({ provider, modelId });
+      return {
+        provider,
+        modelId,
+        channel: "api_key",
+        credentialRef: `key:${provider}`,
+        availability: "ok",
+        checkedAt: now,
+        checkError: null,
+        keySource: "user",
+      };
+    },
+    fetchPending: async () => [],
+    subscribeEvents: (_onEvent, onStatus) => {
+      onStatus?.("connected");
+      return () => {};
+    },
+    fetchIntakePolicy: async () => null,
+    fetchIntakeLog: async () => [],
+    fetchIntakeRoutes: async () => [],
+    fetchExternalWatchdogStatus: async () => null,
+    fetchGitHubPollerStatus: async () => null,
+    fetchTaskWorkspaces: async () => [],
+    fetchBudgetSnapshot: async () => null,
+    fetchMemories: async () => [],
+    fetchCiHealerStatus: async () => null,
+    fetchSandboxStatus: async () => null,
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider } = await import("../console-store");
+  const { ConnectionsView } = await import("../../components/settings/connections-view");
+  const { SessionsView } = await import("../../components/sessions/sessions-view");
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <ConnectionsView />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    const input = dom.window.document.querySelector("[data-testid='key-input-openai']");
+    assert.ok(input instanceof dom.window.HTMLInputElement);
+    const nativeSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+    await React.act(async () => {
+      nativeSetter?.call(input, "sk-desktop-only-encrypted-9988");
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    const saveBtn = dom.window.document.querySelector("[data-testid='key-save-openai']");
+    assert.ok(saveBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      saveBtn.click();
+    });
+
+    assert.equal(savedToHarness.length, 1);
+    assert.equal(savedToHarness[0]?.provider, "openai");
+    assert.equal(
+      dom.window.localStorage.getItem(USER_KEYS_STORAGE),
+      null,
+      "desktop KeyPanel must NOT write plaintext keys to browser localStorage",
+    );
+    assert.equal(checkedViaHarness.length, 1, "desktop key check must route through local Harness");
+    assert.equal(webCheckCalled, false, "desktop key check must not fall back to web /api/providers/check");
+
+    // 3. Verify SessionsView gates full_access behind confirmation + renders persistent warning banner.
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <SessionsView projectId={demoProjectId} />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    const permSelect = dom.window.document.querySelector("[data-testid='session-permission-select']");
+    assert.ok(permSelect instanceof dom.window.HTMLSelectElement);
+    assert.notEqual(permSelect.value, "full_access");
+
+    const selectSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, "value")?.set;
+    await React.act(async () => {
+      selectSetter?.call(permSelect, "full_access");
+      permSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+
+    // Must NOT immediately switch to full_access; confirmation dialog must appear first!
+    assert.ok(
+      dom.window.document.querySelector("[data-testid='full-access-confirm-bar']"),
+      "switching to full_access must show explicit confirmation bar",
+    );
+    assert.equal(
+      dom.window.document.querySelector("[data-testid='full-access-warning-banner']"),
+      null,
+      "warning banner must not appear before confirmation",
+    );
+    assert.notEqual(permSelect.value, "full_access");
+
+    // Cancelling keeps safe mode.
+    const cancelBtn = dom.window.document.querySelector("[data-testid='cancel-full-access-btn']");
+    assert.ok(cancelBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      cancelBtn.click();
+    });
+    assert.equal(dom.window.document.querySelector("[data-testid='full-access-confirm-bar']"), null);
+    assert.notEqual(permSelect.value, "full_access");
+
+    // Selecting full_access again and confirming enables full_access and shows persistent banner.
+    await React.act(async () => {
+      selectSetter?.call(permSelect, "full_access");
+      permSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    const confirmBtn = dom.window.document.querySelector("[data-testid='confirm-full-access-btn']");
+    assert.ok(confirmBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      confirmBtn.click();
+    });
+    assert.equal(permSelect.value, "full_access");
+    assert.ok(
+      dom.window.document.querySelector("[data-testid='full-access-warning-banner']"),
+      "persistent warning banner must stay visible while in full_access",
+    );
+
+    // One-click exit returns to ask mode and clears banner.
+    const exitBtn = dom.window.document.querySelector("[data-testid='exit-full-access-btn']");
+    assert.ok(exitBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      exitBtn.click();
+    });
+    assert.equal(permSelect.value, "ask");
+    assert.equal(dom.window.document.querySelector("[data-testid='full-access-warning-banner']"), null);
   } finally {
     dom.window.localStorage.clear();
     await React.act(async () => root.unmount());

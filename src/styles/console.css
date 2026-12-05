@@ -3502,3 +3502,61 @@ select {
     -webkit-backdrop-filter: none;
   }
 }
+
+/* ---------- Full-Access High-Risk Confirmation & Persistent Warning ---------- */
+.full-access-confirm,
+.full-access-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgba(185, 28, 28, 0.24);
+  background: rgba(254, 242, 242, 0.96);
+  color: #7f1d1d;
+}
+
+.full-access-confirm {
+  border-left: 4px solid #dc2626;
+  background: #fef2f2;
+}
+
+.full-access-banner {
+  border-left: 4px solid #d97706;
+  background: #fffbeb;
+  border-bottom-color: rgba(217, 119, 6, 0.28);
+  color: #78350f;
+}
+
+.full-access-confirm.is-compact,
+.full-access-banner.is-compact {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(185, 28, 28, 0.28);
+  border-left-width: 3px;
+  border-radius: 8px;
+}
+
+.full-access-banner.is-compact {
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+.full-access-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.full-access-copy svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.full-access-copy p {
+  margin: 2px 0 0;
+  color: inherit;
+  opacity: 0.92;
+}
