@@ -277,6 +277,33 @@ export const WORKER_DIRECT_HINT = "子弟不直接越级接单，由宗主统筹
 export const DELEGATE_VIA_LEAD = "转由宗主派差";
 export const INLINE_APPROVALS_TITLE = "当前待批阅";
 
+export const BUDGET_GUARD_TITLE = "运行时成本熔断与上下文压缩";
+export const BUDGET_GUARD_MODERN = "Budget & Compaction";
+export const BUDGET_GUARD_NOTE =
+  "每次调用大模型前自动校验单轮/单差事/单日 Token 限额，触线立即暂停待批；超长工具输出自动落盘归档，历史过长自动滚动摘要压缩。";
+export const MEMORY_STORE_TITLE = "宗门长期记忆与经验沉淀";
+export const MEMORY_STORE_MODERN = "Long-Term Memory";
+export const MEMORY_STORE_NOTE =
+  "纯本地保存在 ~/.yishitang/memory/；批阅驳回或改范围会自动提炼规矩与避坑，下次对话自动按相关性注入，并可随时增删改。";
+export const MEMORY_KIND_LABEL = {
+  rule: "规矩",
+  preference: "偏好",
+  pitfall: "避坑",
+  architecture: "架构",
+} as const;
+export const CI_HEALER_TITLE = "CI 失败自动诊断与自愈";
+export const CI_HEALER_MODERN = "CI Self-Healing";
+export const CI_HEALER_NOTE =
+  "自动拉取失败的 GitHub Actions 日志并在隔离工作区触发限次修复；达到上限立即停止重试并升级人工拍板。";
+export const SANDBOX_TITLE = "分层执行沙箱";
+export const SANDBOX_MODERN = "Execution Sandbox";
+export const SANDBOX_NOTE =
+  "默认开启「进程硬隔离」（清洗密钥环境变量 + 进程树超时强杀）；本机检测到 Docker 时可一键切为容器隔离（默认 --network=none）。";
+export const SANDBOX_MODE_LABEL = {
+  process_hardened: "进程硬隔离（默认，免依赖）",
+  docker_container: "Docker 容器沙箱（强隔离）",
+} as const;
+
 export function displayProjectRole(role: string | null | undefined): string {
   if (role === "lead") return LEAD;
   if (role === "watchdog") return WATCHDOG;

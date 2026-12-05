@@ -1284,3 +1284,215 @@ test("Stage 8 ProjectList two-step delete removes default demo project and Sessi
     dom.window.close();
   }
 });
+
+test("Stage 9 SuperagentV2Panels renders Budget, Memory, CI Healer, and Sandbox panels in ConnectionsView", async () => {
+  const dom = installDom("http://127.0.0.1:3000/settings/connections");
+  let memoriesState = [
+    {
+      id: "mem-1",
+      projectId: demoProjectId,
+      kind: "rule" as const,
+      title: "禁止直推 main",
+      content: "所有改动都走 PR 审查后合并",
+      tags: ["git"],
+      source: "manual" as const,
+      createdAt: "2026-12-05T00:00:00.000Z",
+      updatedAt: "2026-12-05T00:00:00.000Z",
+      useCount: 2,
+    },
+  ];
+  let savedBudgetTurnLimit = 120_000;
+  let savedSandboxMode: "process_hardened" | "docker_container" = "process_hardened";
+  let ciPollCalls = 0;
+
+  setProviderTransport(
+    async () =>
+      new Response(JSON.stringify({ providers: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  setHarnessClientOverride({
+    isLocalHost: () => true,
+    probe: async () => ({
+      ok: true,
+      service: "yishitang-harness",
+      version: "0.3.0",
+      workspaceRoot: "/tmp/ws",
+      dataDir: "/home/user/.yishitang",
+      activeTurns: 0,
+      pendingRequests: 0,
+    }),
+    loadState: async () => ({ exists: false, state: null, meta: null, dataDir: "/home/user/.yishitang" }),
+    fetchKeyTails: async () => ({}),
+    fetchPending: async () => [],
+    subscribeEvents: (_onEvent, onStatus) => {
+      onStatus?.("connected");
+      return () => {};
+    },
+    fetchBudgetSnapshot: async (projectId) => ({
+      projectId,
+      policy: {
+        enabled: true,
+        maxTokensPerTurn: savedBudgetTurnLimit,
+        maxTokensPerTask: 300_000,
+        maxTokensPerDay: 1_500_000,
+        compactionThresholdTokens: 24_000,
+        maxInlineToolChars: 6_000,
+      },
+      dateKey: "2026-12-05",
+      dailyTokensUsed: 4200,
+      taskTokensUsed: {},
+      compactionCount: 1,
+      archivedArtifactsCount: 2,
+    }),
+    updateBudgetPolicy: async (projectId, patch) => {
+      if (patch.maxTokensPerTurn) savedBudgetTurnLimit = patch.maxTokensPerTurn;
+      return {
+        projectId,
+        policy: {
+          enabled: patch.enabled ?? true,
+          maxTokensPerTurn: savedBudgetTurnLimit,
+          maxTokensPerTask: 300_000,
+          maxTokensPerDay: 1_500_000,
+          compactionThresholdTokens: 24_000,
+          maxInlineToolChars: 6_000,
+        },
+        dateKey: "2026-12-05",
+        dailyTokensUsed: 4200,
+        taskTokensUsed: {},
+        compactionCount: 1,
+        archivedArtifactsCount: 2,
+      };
+    },
+    fetchMemories: async () => memoriesState,
+    deleteMemory: async (_projectId, entryId) => {
+      memoriesState = memoriesState.filter((m) => m.id !== entryId);
+      return true;
+    },
+    fetchCiHealerStatus: async () => ({
+      config: {
+        enabled: false,
+        projectId: demoProjectId,
+        repos: ["ningyao955/multi-agent-console"],
+        intervalSeconds: 180,
+        maxAutoHealAttempts: 2,
+        branchAllowlist: [],
+      },
+      running: false,
+      tokenPresent: true,
+      totalPolls: ciPollCalls,
+      attemptsByBranch: {},
+      recentAttempts: [],
+    }),
+    triggerCiHealerPollNow: async () => {
+      ciPollCalls += 1;
+      return {
+        polledAt: "2026-12-05T04:00:00.000Z",
+        reposChecked: 1,
+        failedRunsFound: 1,
+        healsTriggered: 1,
+        escalatedCount: 0,
+        errors: [],
+        status: {
+          config: {
+            enabled: false,
+            projectId: demoProjectId,
+            repos: ["ningyao955/multi-agent-console"],
+            intervalSeconds: 180,
+            maxAutoHealAttempts: 2,
+            branchAllowlist: [],
+          },
+          running: false,
+          tokenPresent: true,
+          totalPolls: ciPollCalls,
+          attemptsByBranch: { "ningyao955/multi-agent-console:main": 1 },
+          recentAttempts: [],
+        },
+      };
+    },
+    fetchSandboxStatus: async () => ({
+      config: {
+        mode: savedSandboxMode,
+        dockerImage: "node:22-alpine",
+        allowNetwork: false,
+        memoryLimitMb: 1024,
+        cpuLimit: 2,
+        pidsLimit: 128,
+        timeoutMs: 30_000,
+      },
+      docker: { available: true, version: "27.3.1", checkedAt: "2026-12-05T04:00:00.000Z" },
+      envAllowlistCount: 26,
+    }),
+    updateSandboxConfig: async (patch) => {
+      if (patch.mode) savedSandboxMode = patch.mode;
+      return {
+        config: {
+          mode: savedSandboxMode,
+          dockerImage: patch.dockerImage ?? "node:22-alpine",
+          allowNetwork: patch.allowNetwork ?? false,
+          memoryLimitMb: patch.memoryLimitMb ?? 1024,
+          cpuLimit: 2,
+          pidsLimit: 128,
+          timeoutMs: 30_000,
+        },
+        docker: { available: true, version: "27.3.1", checkedAt: "2026-12-05T04:00:00.000Z" },
+        envAllowlistCount: 26,
+      };
+    },
+  });
+
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { ConsoleProvider } = await import("../console-store");
+  const { ConnectionsView } = await import("../../components/settings/connections-view");
+
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await React.act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={router}>
+          <ConsoleProvider>
+            <ConnectionsView />
+          </ConsoleProvider>
+        </AppRouterContext.Provider>,
+      );
+    });
+
+    assert.ok(dom.window.document.querySelector("[data-testid='budget-panel']"));
+    assert.match(
+      dom.window.document.querySelector("[data-testid='budget-status-line']")?.textContent ?? "",
+      /已耗用 4200 tokens/,
+    );
+    assert.ok(dom.window.document.querySelector("[data-testid='memory-list']"));
+    assert.match(dom.window.document.body.textContent ?? "", /禁止直推 main/);
+    assert.match(
+      dom.window.document.querySelector("[data-testid='sandbox-docker-probe']")?.textContent ?? "",
+      /可用（v27\.3\.1）/,
+    );
+
+    const delMemBtn = dom.window.document.querySelector("[data-testid='memory-delete-mem-1']");
+    assert.ok(delMemBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      delMemBtn.click();
+    });
+    assert.equal(memoriesState.length, 0);
+
+    const ciPollBtn = dom.window.document.querySelector("[data-testid='ci-healer-poll-btn']");
+    assert.ok(ciPollBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      ciPollBtn.click();
+    });
+    assert.equal(ciPollCalls, 1);
+    assert.match(
+      dom.window.document.querySelector("[data-testid='ci-healer-status-line']")?.textContent ?? "",
+      /触发自愈 1/,
+    );
+  } finally {
+    dom.window.localStorage.clear();
+    await React.act(async () => root.unmount());
+    setHarnessClientOverride(null);
+    setProviderTransport(null);
+    dom.window.close();
+  }
+});

@@ -100,6 +100,26 @@ function describeToolAction(
         scope: "仅在宗门内部委派，子弟汇报回宗主。",
         impact: "子弟执行高危工具时仍受各自权限控制。",
       };
+    case "dispatch_parallel_plan": {
+      const nodeCount = Array.isArray(args.nodes) ? args.nodes.length : 0;
+      return {
+        risk: "low",
+        actionType: "other",
+        title: "宗主发起并行 DAG 调度",
+        summary: `并行协作计划「${String(args.title ?? "并行差事")}」（${nodeCount} 个节点）`,
+        scope: "多位子弟将在各自独立 worktree 中并发执行，高危工具调用仍逐项受权限矩阵控制。",
+        impact: "可显著加速多模块并行开发与自动集成分支合并。",
+      };
+    }
+    case "budget_override":
+      return {
+        risk: "medium",
+        actionType: "other",
+        title: "运行时成本熔断待拍板",
+        summary: truncateString(String(args.reason ?? "Token 用量已达预设上限"), 160),
+        scope: `预算范围：${String(args.scope ?? "turn")}（当前 ${String(args.spent ?? 0)} / 上限 ${String(args.limit ?? 0)} tokens）`,
+        impact: "放行将追加本次配额并继续调用大模型；驳回会立刻停止本轮以避免继续计费。",
+      };
     case "write_file":
       return {
         risk: "high",
@@ -185,7 +205,7 @@ export function evaluatePermission(
 ): PermissionEvaluation {
   const details = describeToolAction(toolName, args);
 
-  if (toolName === "ask_user_question") {
+  if (toolName === "ask_user_question" || toolName === "budget_override") {
     return { decision: "ask", ...details };
   }
 
@@ -197,7 +217,12 @@ export function evaluatePermission(
     return { decision: "allow", ...details };
   }
 
-  if (toolName === "read_file" || toolName === "list_dir" || toolName === "delegate_task") {
+  if (
+    toolName === "read_file" ||
+    toolName === "list_dir" ||
+    toolName === "delegate_task" ||
+    toolName === "dispatch_parallel_plan"
+  ) {
     return { decision: "allow", ...details };
   }
 
