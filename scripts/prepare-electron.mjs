@@ -1,8 +1,26 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
+
+const MAX_STANDALONE_RELATIVE_PATH = 165;
+
+function findLongestRelativePath(baseDir, currentDir = baseDir) {
+  let longest = { len: 0, rel: "" };
+  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+    const full = path.join(currentDir, entry.name);
+    const rel = path.relative(baseDir, full);
+    if (rel.length > longest.len) {
+      longest = { len: rel.length, rel };
+    }
+    if (entry.isDirectory()) {
+      const nested = findLongestRelativePath(baseDir, full);
+      if (nested.len > longest.len) longest = nested;
+    }
+  }
+  return longest;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -12,6 +30,9 @@ const skipNext = process.argv.includes("--skip-next");
 mkdirSync(outDir, { recursive: true });
 
 if (!skipNext) {
+  // Remove any stale route-cache left over from non-Electron web builds before compiling standalone.
+  rmSync(path.join(rootDir, ".next", "server", "route-cache"), { recursive: true, force: true });
+
   const nextBin = path.join(rootDir, "node_modules", "next", "dist", "bin", "next");
   console.log("[prepare-electron] Building Next.js standalone bundle...");
   execFileSync(process.execPath, [nextBin, "build"], {
@@ -46,6 +67,22 @@ if (!skipNext) {
       recursive: true,
       force: true,
     });
+  }
+
+  // Belt-and-suspenders: strip any route-cache directory and verify every packaged file
+  // stays safely below Windows MAX_PATH (260) inside NSIS $PLUGINSDIR\old-install.
+  rmSync(path.join(standaloneDest, ".next", "server", "route-cache"), {
+    recursive: true,
+    force: true,
+  });
+  const longest = findLongestRelativePath(standaloneDest);
+  console.log(
+    `[prepare-electron] Longest next-standalone relative path: ${longest.len} chars (${longest.rel})`,
+  );
+  if (longest.len > MAX_STANDALONE_RELATIVE_PATH) {
+    throw new Error(
+      `next-standalone path exceeds Windows NSIS safe limit (${longest.len} > ${MAX_STANDALONE_RELATIVE_PATH}): ${longest.rel}`,
+    );
   }
 }
 

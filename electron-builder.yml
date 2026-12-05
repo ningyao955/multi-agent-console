@@ -28,6 +28,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   perMachine: false
   deleteAppDataOnUninstall: false
+  include: electron/installer.nsh
   artifactName: Yishitang-Setup-${version}.${ext}
 mac:
   target:

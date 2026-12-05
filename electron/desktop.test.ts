@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -253,4 +253,26 @@ test("createPortableZip produces a Windows Explorer compatible zip without leadi
   } finally {
     await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+});
+
+test("NSIS installer config, Electron exit hook, and prepare-electron prevent Windows MAX_PATH upgrade failures", () => {
+  const rootDir = process.cwd();
+  const builderYml = readFileSync(path.join(rootDir, "electron-builder.yml"), "utf8");
+  const installerNsh = readFileSync(path.join(rootDir, "electron", "installer.nsh"), "utf8");
+  const mainTs = readFileSync(path.join(rootDir, "electron", "main.ts"), "utf8");
+  const prepareScript = readFileSync(path.join(rootDir, "scripts", "prepare-electron.mjs"), "utf8");
+
+  assert.match(builderYml, /include:\s*electron\/installer\.nsh/);
+  assert.match(installerNsh, /!macro customInit/);
+  assert.match(installerNsh, /!macro customUnInit/);
+  assert.match(
+    installerNsh,
+    /rmdir \/S \/Q "\\\\\?\\\$\{TARGET_DIR\}\\resources\\next-standalone\\\.next\\server\\route-cache"/,
+  );
+  assert.equal(installerNsh.includes('if exist "\\\\?\\'), false, "cmd.exe if exist fails on \\\\?\\ paths");
+  assert.match(installerNsh, /Pop \$0/);
+  assert.match(mainTs, /cleanupStandaloneRuntimeCache/);
+  assert.match(mainTs, /"route-cache"/);
+  assert.match(prepareScript, /MAX_STANDALONE_RELATIVE_PATH/);
+  assert.match(prepareScript, /route-cache/);
 });

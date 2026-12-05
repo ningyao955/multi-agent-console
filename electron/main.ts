@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, shell } from "electron";
@@ -9,6 +9,7 @@ import { DesktopUpdater } from "./updater";
 const children: ChildProcess[] = [];
 let mainWindow: BrowserWindow | null = null;
 let desktopUpdater: DesktopUpdater | null = null;
+let standaloneDirPath: string | null = null;
 let quitting = false;
 
 const SPLASH_HTML = `<!doctype html>
@@ -79,6 +80,19 @@ function stopAllChildren() {
     }
   }
   children.length = 0;
+  cleanupStandaloneRuntimeCache();
+}
+
+function cleanupStandaloneRuntimeCache() {
+  if (!standaloneDirPath) return;
+  try {
+    rmSync(path.join(standaloneDirPath, ".next", "server", "route-cache"), {
+      recursive: true,
+      force: true,
+    });
+  } catch {
+    // Ignore cleanup errors on exit
+  }
 }
 
 function bringMainWindowToFront() {
@@ -97,6 +111,7 @@ async function bootDesktop() {
     resourcesPath: process.resourcesPath,
     distDir: __dirname,
   });
+  standaloneDirPath = paths.standaloneDir;
 
   const dataDir = path.join(os.homedir(), ".yishitang");
   const defaultWorkspace = path.join(dataDir, "workspace");
