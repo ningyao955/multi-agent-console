@@ -40,6 +40,7 @@ const LABELS: Record<string, string> = {
   anthropic: "Anthropic",
   deepseek: "DeepSeek",
   google: "Google",
+  xai: "xAI",
 };
 
 export interface SharedRow {

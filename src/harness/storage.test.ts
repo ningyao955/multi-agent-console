@@ -257,3 +257,37 @@ test("LocalKeyStore encrypts keys.json at rest, auto-migrates v1 plaintext, and 
     assert.equal(migratedObj.version, 2);
   });
 });
+
+test("LocalKeyStore encrypts an xAI key with the same AES-256-GCM slot and rejects an AAD swap", async () => {
+  const xaiSecret = "xai-stage-secret-9911";
+  await withTempDir(async (dir) => {
+    const store = new LocalKeyStore(dir);
+    const saved = await store.saveKey("xai", xaiSecret);
+    assert.deepEqual(saved, { provider: "xai", present: true, tail: "9911" });
+
+    const diskRaw = await readFile(store.filePath, "utf8");
+    assert.equal(diskRaw.includes(xaiSecret), false);
+    const parsed = JSON.parse(diskRaw) as {
+      version: number;
+      scheme: string;
+      keys: Record<string, { iv: string; tag: string; ciphertext: string; tail: string | null }>;
+    };
+    assert.equal(parsed.version, 2);
+    assert.match(parsed.scheme, /aes-256-gcm$/);
+    assert.ok(parsed.keys.xai?.ciphertext);
+    assert.equal(parsed.keys.xai?.tail, "9911");
+
+    const reopened = new LocalKeyStore(dir);
+    assert.equal(await reopened.getSecret("xai"), xaiSecret);
+    const tails = await reopened.listTails();
+    assert.equal(tails.xai?.present, true);
+    assert.equal(tails.xai?.tail, "9911");
+    assert.equal(tails.openai?.present, false);
+    assert.equal(JSON.stringify(tails).includes(xaiSecret), false);
+
+    parsed.keys.openai = { ...parsed.keys.xai };
+    await writeFile(store.filePath, JSON.stringify(parsed, null, 2), "utf8");
+    assert.equal(await reopened.getSecret("openai"), null);
+    assert.equal(await reopened.getSecret("xai"), xaiSecret);
+  });
+});

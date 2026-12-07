@@ -15,6 +15,8 @@ const API_VENDORS: ApiVendor[] = [
   { provider: "deepseek", label: "DeepSeek", modelId: "deepseek-flash", modelLabel: "DeepSeek Flash" },
   { provider: "deepseek", label: "DeepSeek", modelId: "deepseek-v4-pro", modelLabel: "DeepSeek V4 Pro" },
   { provider: "google", label: "Google", modelId: "gemini-flash", modelLabel: "Gemini Flash" },
+  { provider: "xai", label: "xAI", modelId: "grok-4.7", modelLabel: "Grok 4.7" },
+  { provider: "xai", label: "xAI", modelId: "grok-4.3", modelLabel: "Grok 4.3" },
 ];
 
 const downRefs = new Set<string>();

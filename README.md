@@ -8,7 +8,7 @@
 - **查看全部版本 / 绿色解压版**：[Releases 最新版本页](https://github.com/ningyao955/multi-agent-console/releases/latest)
 
 1. 下载 `.exe` 后直接双击安装（无需管理员权限，无需解压；首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」）。
-2. 打开软件点顶部「通联」，填入你自己的模型 API Key（DeepSeek / OpenAI / Anthropic / Google），数据与密钥只保存在本机 `~/.yishitang`。
+2. 打开软件点顶部「通联」，填入你自己的模型 API Key（DeepSeek / OpenAI / Anthropic / Google / xAI），数据与密钥只保存在本机 `~/.yishitang`。
 3. 后续发布新版本时，软件顶部会自动弹出更新提示，点击即可一键升级并保留全部本地数据。
 
 ## 核心原则
@@ -116,7 +116,15 @@ CONSOLE_KIND_DEEPSEEK=openai_compatible
 CONSOLE_KEY_ANTHROPIC=sk-ant-your-anthropic-key
 CONSOLE_BASEURL_ANTHROPIC=https://api.anthropic.com
 CONSOLE_KIND_ANTHROPIC=anthropic
+
+CONSOLE_KEY_XAI=xai-your-key
+CONSOLE_BASEURL_XAI=https://api.x.ai/v1
+CONSOLE_KIND_XAI=openai_compatible
 ```
+
+模型目录里可选 GPT-4.1、Claude Sonnet、DeepSeek Flash、DeepSeek V4 Pro、Gemini Flash，以及 xAI 的 Grok 4.7（`grok-4.7`）和 Grok 4.3（`grok-4.3`）。这两个 Grok id 来自 xAI 当前模型文档。其他 Grok 对话模型可在通联页「手填 modelId」里填写。
+
+桌面版在「通联」页粘贴 xAI API Key 即可。这把密钥走和其他服务商相同的本机加密存储，请求只发往 `https://api.x.ai/v1`。上面的 `CONSOLE_KEY_XAI` 只给部署方的共享密钥用，而且要同时写上 baseURL 和 kind，并设置 `CONSOLE_ALLOW_SHARED_KEYS=1`。用户自己填的密钥不会改用环境变量里的地址。
 
 ## 目录结构
 

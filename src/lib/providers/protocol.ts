@@ -31,7 +31,7 @@ export interface SafeLogEntry {
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
-const KNOWN_PROVIDERS = ["openai", "anthropic", "deepseek", "google"];
+const KNOWN_PROVIDERS = ["openai", "anthropic", "deepseek", "google", "xai"];
 
 export function resolveProviderConfig(
   credentialRef: string,
@@ -122,7 +122,7 @@ export function credentialGaps(provider: string, env: Record<string, string | un
 }
 
 export function listSharedAvailability(env: Record<string, string | undefined>) {
-  const providers = new Set<string>(["openai", "anthropic", "deepseek", "google"]);
+  const providers = new Set<string>(["openai", "anthropic", "deepseek", "google", "xai"]);
   for (const name of Object.keys(env)) {
     const match = /^CONSOLE_(?:KEY|KIND|BASEURL|CHECK)_([A-Z0-9_]+)$/.exec(name);
     if (!match?.[1]) continue;
