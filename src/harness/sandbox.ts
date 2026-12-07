@@ -45,7 +45,7 @@ export const SANDBOX_ENV_ALLOWLIST = [
 ] as const;
 
 const SECRET_ENV_NAME_RE =
-  /(?:key|token|secret|password|passwd|credential|auth|cookie|openai|anthropic|deepseek|gemini|google_api|github_token|gh_token|aws_|azure_)/i;
+  /(?:key|token|secret|password|passwd|credential|auth|cookie|openai|anthropic|deepseek|gemini|google_api|xai|grok|github_token|gh_token|aws_|azure_)/i;
 
 const DOCKER_IMAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 

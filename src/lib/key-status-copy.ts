@@ -155,6 +155,7 @@ const PROVIDER_LABEL: Record<string, string> = {
   anthropic: "Anthropic",
   deepseek: "DeepSeek",
   google: "Google",
+  xai: "xAI",
 };
 
 function missingFrom(message: string | undefined): string {
