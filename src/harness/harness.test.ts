@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { resolveEffectivePermissionMode, type HarnessEvent } from "@/lib/harness/protocol";
 import { HarnessRuntime } from "./agent-loop";
+import { callLlmTurn, checkModelWithKey } from "./llm-client";
 import { evaluatePermission } from "./permissions";
 import { createHarnessServer } from "./server";
 import { executeBuiltinTool } from "./tools";
@@ -741,4 +742,112 @@ test("HTTP + SSE server rejects untrusted Origin, streams live events, and repla
       await handle.close();
     }
   });
+});
+
+test("xAI Grok turns use the OpenAI-compatible chat request and the same error mapping", async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const result = await callLlmTurn(
+    {
+      provider: "xai",
+      modelId: "grok-4.7",
+      apiKey: CANARY_KEY,
+      system: "只在本机批阅写文件",
+      messages: [{ role: "user", content: "写 sse.txt" }],
+      tools: [
+        {
+          name: "write_file",
+          description: "write a file",
+          parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        },
+      ],
+    },
+    {
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init });
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "call-write",
+                      type: "function",
+                      function: { name: "write_file", arguments: JSON.stringify({ path: "sse.txt" }) },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 3, completion_tokens: 4 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    },
+  );
+
+  assert.equal(calls[0]?.url, "https://api.x.ai/v1/chat/completions");
+  assert.equal(calls[0]?.init?.redirect, "error");
+  const headers = calls[0]?.init?.headers as Record<string, string>;
+  assert.equal(headers.authorization, `Bearer ${CANARY_KEY}`);
+  assert.equal(headers["x-api-key"], undefined);
+  const body = JSON.parse(String(calls[0]?.init?.body)) as {
+    model?: string;
+    stream?: boolean;
+    tools?: { type?: string; function?: { name?: string } }[];
+  };
+  assert.equal(body.model, "grok-4.7");
+  assert.equal(body.stream, undefined);
+  assert.equal(body.tools?.[0]?.type, "function");
+  assert.equal(body.tools?.[0]?.function?.name, "write_file");
+  assert.equal(result.ok, true);
+  assert.equal(result.toolCalls[0]?.name, "write_file");
+  assert.deepEqual(result.toolCalls[0]?.arguments, { path: "sse.txt" });
+  assert.deepEqual(result.usage, { inputTokens: 3, outputTokens: 4 });
+  assert.equal(JSON.stringify(result).includes(CANARY_KEY), false);
+
+  const limited = await callLlmTurn(
+    {
+      provider: "xai",
+      modelId: "grok-4.7",
+      apiKey: CANARY_KEY,
+      system: "s",
+      messages: [{ role: "user", content: "u" }],
+      tools: [],
+    },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ error: CANARY_KEY }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "2" },
+      }),
+    },
+  );
+  assert.equal(limited.ok, false);
+  assert.equal(limited.error?.code, "rate_limited");
+  assert.equal(limited.error?.httpStatus, 429);
+  assert.equal(limited.error?.retryAfterMs, 2000);
+  assert.equal(JSON.stringify(limited).includes(CANARY_KEY), false);
+
+  const listed = await checkModelWithKey("xai", "grok-4.3", CANARY_KEY, {
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ data: [{ id: "grok-4.7" }, { id: "grok-4.3" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(listed.availability, "ok");
+  assert.equal(calls.at(-1)?.url, "https://api.x.ai/v1/models");
+  const missing = await checkModelWithKey("xai", "grok-4", CANARY_KEY, {
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ data: [{ id: "grok-4.7" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  });
+  assert.equal(missing.availability, "unverified");
+  assert.equal(missing.checkError?.code, "model_not_found");
 });

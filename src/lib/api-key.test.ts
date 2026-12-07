@@ -34,7 +34,7 @@ import { snapshotForStorage } from "./persist";
 import { restoreConsole } from "./restore";
 import { canExecuteTasks, modelChoiceLabel } from "./domain/project";
 import { agentKeyLine, blockedKeyReason, keyCardView, keyStatusLine } from "./key-status-copy";
-import { checkModel, credentialViews, fetchCredentialProbe, invokeModel, listCatalog, rememberCredentials, setProviderTransport } from "./providers";
+import { checkModel, credentialViews, fetchCredentialProbe, firstListedModel, invokeModel, listCatalog, rememberCredentials, setProviderTransport } from "./providers";
 import { loadConsoleEffect, mayPersistConsole } from "./console-hydrate";
 import { consoleContentReady, projectsForFirstPaint, showUnreadDot } from "./console-ready";
 import { modelSwitchChoices } from "./providers/model-switch";
@@ -2645,4 +2645,155 @@ test("a numeric upstream override entry warns once and names the value type", as
   assert.match(warnings[0] ?? "", /wrong value type/);
   assert.equal((warnings[0] ?? "").includes("443"), false);
   assert.equal(warnings[0]?.includes(CANARY), false);
+});
+
+test("xAI Grok uses the fixed OpenAI-compatible host, listed model ids, and the user key", async () => {
+  const catalog = listCatalog().filter((item) => item.provider === "xai" && item.channel === "api_key");
+  assert.deepEqual(
+    catalog.map((item) => item.modelId),
+    ["grok-4.7", "grok-4.3"],
+  );
+  assert.deepEqual(catalog.map((item) => item.modelLabel), ["Grok 4.7", "Grok 4.3"]);
+  assert.equal(catalog.every((item) => item.providerLabel === "xAI"), true);
+  assert.equal(firstListedModel("xai"), "grok-4.7");
+
+  const choices = modelSwitchChoices(listCatalog(), {
+    channel: "api_key",
+    provider: "xai",
+    modelId: "grok-4.7",
+  });
+  assert.equal(choices.some((item) => item.provider === "xai" && item.modelId === "grok-4.3"), true);
+  assert.equal(choices.some((item) => item.provider === "xai" && item.modelId === "grok-4.7"), false);
+
+  const secret = "xai-user-key-SECRET8844";
+  const calls = recorded((url) => {
+    if (url.endsWith("/models")) return jsonResponse({ data: [{ id: "grok-4.7" }, { id: "grok-4.3" }] });
+    return jsonResponse({
+      choices: [{ message: { content: "进度正常" } }],
+      usage: { prompt_tokens: 2, completion_tokens: 3 },
+    });
+  });
+  const checked = await handleCheck(
+    localPost(
+      { credentialRef: "key:xai", modelId: "grok-4.7", baseURL: "https://evil.example/v1" },
+      { "x-console-key": secret },
+    ),
+    {
+      CONSOLE_ALLOW_SHARED_KEYS: "1",
+      CONSOLE_KEY_XAI: "shared-key-not-used-9911",
+      CONSOLE_BASEURL_XAI: "https://evil.example/v1",
+      CONSOLE_KIND_XAI: "anthropic",
+    },
+    calls.fetchImpl,
+  );
+  assert.equal((await checked.json()).availability, "ok");
+  assert.equal(calls.calls[0]?.url, "https://api.x.ai/v1/models");
+  assert.equal(calls.calls[0]?.init?.redirect, "error");
+  const checkHeaders = calls.calls[0]?.init?.headers as Record<string, string>;
+  assert.equal(checkHeaders.authorization, `Bearer ${secret}`);
+  assert.equal(checkHeaders["x-api-key"], undefined);
+  assert.equal(String(calls.calls[0]?.url).includes("key="), false);
+
+  const absent = await handleCheck(
+    localPost({ credentialRef: "key:xai", modelId: "grok-4" }, { "x-console-key": secret }),
+    {},
+    calls.fetchImpl,
+  );
+  const absentBody = await absent.json();
+  assert.equal(absentBody.availability, "unverified");
+  assert.equal(absentBody.checkError.code, "model_not_found");
+  assert.equal(JSON.stringify(absentBody).includes(secret), false);
+  assert.equal(JSON.stringify(absentBody).includes(secret.slice(-4)), false);
+
+  const logs: { keySource?: string; code?: string }[] = [];
+  const invoked = await handleInvoke(
+    localPost(
+      {
+        credentialRef: "key:xai",
+        modelId: "grok-4.7",
+        system: "系统",
+        messages: [{ role: "user", content: "只含任务" }],
+        baseURL: "https://evil.example/steal",
+      },
+      { "x-console-key": secret },
+    ),
+    {
+      CONSOLE_ALLOW_SHARED_KEYS: "1",
+      CONSOLE_KEY_XAI: "shared-key-not-used-9911",
+      CONSOLE_BASEURL_XAI: "https://evil.example/v1",
+      CONSOLE_KIND_XAI: "openai_compatible",
+    },
+    calls.fetchImpl,
+    async () => undefined,
+    (entry) => logs.push(entry),
+  );
+  const invokeBody = await invoked.json();
+  assert.equal(invokeBody.ok, true);
+  assert.equal(invokeBody.text, "进度正常");
+  assert.equal(invokeBody.keySource, "user");
+  assert.deepEqual(invokeBody.usage, { inputTokens: 2, outputTokens: 3 });
+  const invokeCall = calls.calls[2];
+  assert.equal(invokeCall?.url, "https://api.x.ai/v1/chat/completions");
+  assert.equal(invokeCall?.init?.redirect, "error");
+  const invokeHeaders = invokeCall?.init?.headers as Record<string, string>;
+  assert.equal(invokeHeaders.authorization, `Bearer ${secret}`);
+  const invokePayload = JSON.parse(String(invokeCall?.init?.body)) as {
+    model?: string;
+    max_tokens?: number;
+    stream?: boolean;
+    messages?: { role: string; content: string }[];
+  };
+  assert.equal(invokePayload.model, "grok-4.7");
+  assert.equal(invokePayload.max_tokens, 2000);
+  assert.equal(invokePayload.stream, undefined);
+  assert.deepEqual(invokePayload.messages?.[0], { role: "system", content: "系统" });
+  assert.equal(JSON.stringify(invokeBody).includes(secret), false);
+  assert.equal(JSON.stringify(logs).includes(secret), false);
+  assert.equal(logs[0]?.keySource, "user");
+  assert.equal(logs[0]?.code, "ok");
+
+  const denied = recorded(() => jsonResponse({ error: secret }, 401));
+  const deniedLogs: { keySource?: string }[] = [];
+  const auth = await handleCheck(
+    localPost({ credentialRef: "key:xai", modelId: "grok-4.7" }, { "x-console-key": secret }),
+    {
+      CONSOLE_ALLOW_SHARED_KEYS: "1",
+      CONSOLE_KEY_XAI: "shared-key-not-used-9911",
+      CONSOLE_BASEURL_XAI: "https://api.x.ai/v1",
+      CONSOLE_KIND_XAI: "openai_compatible",
+    },
+    denied.fetchImpl,
+    (entry) => deniedLogs.push(entry),
+  );
+  const authBody = await auth.json();
+  assert.equal(authBody.checkError.code, "auth_failed");
+  assert.equal(authBody.availability, "missing_key");
+  assert.equal(denied.calls.length, 1);
+  assert.equal(denied.calls[0]?.url, "https://api.x.ai/v1/models");
+  assert.equal(deniedLogs[0]?.keySource, "user");
+  assert.equal(JSON.stringify(authBody).includes(secret), false);
+
+  assert.deepEqual(credentialGaps("xai", { CONSOLE_KEY_XAI: secret }).sort(), [
+    "CONSOLE_BASEURL_XAI",
+    "CONSOLE_KIND_XAI",
+  ]);
+  const sharedCalls = recorded(() => jsonResponse({ data: [{ id: "grok-4.7" }] }));
+  const shared = await handleCheck(
+    localPost({ credentialRef: "key:xai", modelId: "grok-4.7" }),
+    {
+      CONSOLE_ALLOW_SHARED_KEYS: "1",
+      CONSOLE_KEY_XAI: secret,
+      CONSOLE_BASEURL_XAI: "https://compat.test/v1",
+      CONSOLE_KIND_XAI: "openai_compatible",
+    },
+    sharedCalls.fetchImpl,
+  );
+  assert.equal((await shared.json()).availability, "ok");
+  assert.equal(sharedCalls.calls[0]?.url, "https://compat.test/v1/models");
+  const sharedHeaders = sharedCalls.calls[0]?.init?.headers as Record<string, string>;
+  assert.equal(sharedHeaders.authorization, `Bearer ${secret}`);
+
+  const availability = listSharedAvailability({ CONSOLE_ALLOW_SHARED_KEYS: "1", CONSOLE_KEY_OPENAI: secret });
+  assert.equal(availability.find((item) => item.provider === "xai")?.sharedAvailable, false);
+  assert.equal(availability.find((item) => item.provider === "openai")?.sharedAvailable, true);
 });

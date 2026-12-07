@@ -1,10 +1,10 @@
 import type { ProviderKind } from "./protocol-kinds";
 
 /**
- * User-key targets. These four addresses are fixed in code.
+ * User-key targets. These addresses are fixed in code.
  * Env baseURL/kind never retarget a user key. Custom providers are absent on purpose.
  */
-export const OFFICIAL_PROVIDERS = ["openai", "anthropic", "deepseek", "google"] as const;
+export const OFFICIAL_PROVIDERS = ["openai", "anthropic", "deepseek", "google", "xai"] as const;
 
 export type OfficialProvider = (typeof OFFICIAL_PROVIDERS)[number];
 
@@ -40,6 +40,12 @@ export const OFFICIAL_TARGETS: Record<OfficialProvider, OfficialTarget> = {
     baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
     auth: "bearer",
   },
+  xai: {
+    provider: "xai",
+    kind: "openai_compatible",
+    baseURL: "https://api.x.ai/v1",
+    auth: "bearer",
+  },
 };
 
 export function isOfficialProvider(provider: string): provider is OfficialProvider {
@@ -59,7 +65,7 @@ export function sharedKeysAllowed(env: Record<string, string | undefined>): bool
 
 let overrideWarned = false;
 
-/** Test-only retarget of the four official hosts. Ignored in production and when the JSON is invalid. */
+/** Test-only retarget of the official hosts. Ignored in production and when the JSON is invalid. */
 export function officialBaseURL(provider: OfficialProvider, env: Record<string, string | undefined>): string {
   const fallback = OFFICIAL_TARGETS[provider].baseURL;
   if (process.env.NODE_ENV === "production") return fallback;
