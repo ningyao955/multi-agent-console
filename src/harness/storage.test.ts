@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +7,12 @@ import { test } from "node:test";
 import { agents, auths, demoProject, messages, sessions, tasks, users } from "@/lib/fixtures";
 import { snapshotForStorage } from "@/lib/persist";
 import { createHarnessServer } from "./server";
-import { importLegacyPayload, LocalKeyStore, LocalStateStore } from "./storage";
+import {
+  createDefaultMasterKeyProvider,
+  importLegacyPayload,
+  LocalKeyStore,
+  LocalStateStore,
+} from "./storage";
 
 const SECRET_CANARY = "sk-stage2-secret-canary-987654";
 
@@ -130,9 +136,15 @@ test("Harness HTTP storage routes persist state/keys, check models, and run turn
     });
 
     try {
+      const authHeaders = { Authorization: `Bearer ${handle.authToken}` };
+
+      const unauthKeys = await fetch(`${handle.url}/storage/keys`);
+      assert.equal(unauthKeys.status, 401);
+
       const importRes = await fetch(`${handle.url}/storage/import-legacy`, {
         method: "POST",
         headers: {
+          ...authHeaders,
           "Content-Type": "application/json",
           "X-Console-Keys-Map": Buffer.from(JSON.stringify({ openai: SECRET_CANARY })).toString("base64"),
         },
@@ -142,14 +154,14 @@ test("Harness HTTP storage routes persist state/keys, check models, and run turn
       const importText = await importRes.text();
       assert.equal(importText.includes(SECRET_CANARY), false);
 
-      const stateRes = await fetch(`${handle.url}/storage/state`);
+      const stateRes = await fetch(`${handle.url}/storage/state`, { headers: authHeaders });
       assert.equal(stateRes.status, 200);
       const stateBody = (await stateRes.json()) as { exists: boolean; state: { projects: { name: string }[] }; meta: { importedLegacyAt?: string } };
       assert.equal(stateBody.exists, true);
       assert.equal(stateBody.state.projects[0]?.name, "HTTP迁移宗门");
       assert.ok(stateBody.meta.importedLegacyAt);
 
-      const keysRes = await fetch(`${handle.url}/storage/keys`);
+      const keysRes = await fetch(`${handle.url}/storage/keys`, { headers: authHeaders });
       assert.equal(keysRes.status, 200);
       const keysText = await keysRes.text();
       assert.equal(keysText.includes(SECRET_CANARY), false);
@@ -157,7 +169,7 @@ test("Harness HTTP storage routes persist state/keys, check models, and run turn
 
       const checkRes = await fetch(`${handle.url}/providers/check`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({ provider: "openai", modelId: "gpt-4.1" }),
       });
       assert.equal(checkRes.status, 200);
@@ -166,7 +178,7 @@ test("Harness HTTP storage routes persist state/keys, check models, and run turn
 
       const turnRes = await fetch(`${handle.url}/turns`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({
           projectId: "proj-s2",
           sessionId: "sess-s2",
@@ -290,4 +302,55 @@ test("LocalKeyStore encrypts an xAI key with the same AES-256-GCM slot and rejec
     assert.equal(await reopened.getSecret("openai"), null);
     assert.equal(await reopened.getSecret("xai"), xaiSecret);
   });
+});
+
+test("LocalKeyStore fails closed and never writes plaintext master key when OS encryption fails", async () => {
+  // 1. Windows DPAPI failure must reject saveKey and write neither .master.key nor keys.json.
+  await withTempDir(async (dir) => {
+    const provider = createDefaultMasterKeyProvider(dir, "win32", {
+      dpapiProtect: async () => null,
+      dpapiUnprotect: async () => null,
+    });
+    const store = new LocalKeyStore(dir, { masterKeyProvider: provider });
+    await assert.rejects(() => store.saveKey("openai", SECRET_CANARY), /DPAPI.*拒绝保存/);
+    assert.equal(existsSync(path.join(dir, ".master.key")), false, ".master.key must not be written on DPAPI failure");
+    assert.equal(existsSync(store.filePath), false, "keys.json must not be written on DPAPI failure");
+  });
+
+  // 2. Legacy local-v1 plaintext .master.key on Windows fails closed when DPAPI is unavailable,
+  //    and upgrades to dpapi-v1 when DPAPI succeeds.
+  await withTempDir(async (dir) => {
+    const rawKey = Buffer.alloc(32, 7);
+    const masterPath = path.join(dir, ".master.key");
+    await writeFile(masterPath, `local-v1:${rawKey.toString("base64")}\n`, "utf8");
+
+    const failingProvider = createDefaultMasterKeyProvider(dir, "win32", {
+      dpapiProtect: async () => null,
+    });
+    const failingStore = new LocalKeyStore(dir, { masterKeyProvider: failingProvider });
+    await assert.rejects(() => failingStore.saveKey("openai", SECRET_CANARY), /拒绝继续使用旧版明文主密钥/);
+
+    const okProvider = createDefaultMasterKeyProvider(dir, "win32", {
+      dpapiProtect: async (buf) => `wrapped:${buf.toString("base64")}`,
+      dpapiUnprotect: async (b64) => Buffer.from(b64.replace(/^wrapped:/, ""), "base64"),
+    });
+    const okStore = new LocalKeyStore(dir, { masterKeyProvider: okProvider });
+    await okStore.saveKey("openai", SECRET_CANARY);
+    const upgradedMaster = await readFile(masterPath, "utf8");
+    assert.match(upgradedMaster, /^dpapi-v1:/);
+    assert.equal(upgradedMaster.startsWith("local-v1:"), false);
+  });
+
+  // 3. macOS Keychain failure, Linux libsecret failure, and unsupported platforms all fail closed.
+  for (const platform of ["darwin", "linux", "freebsd"] as const) {
+    await withTempDir(async (dir) => {
+      const provider = createDefaultMasterKeyProvider(dir, platform, {
+        runProcess: async () => ({ ok: false, stdout: "", stderr: "unavailable" }),
+      });
+      const store = new LocalKeyStore(dir, { masterKeyProvider: provider });
+      await assert.rejects(() => store.saveKey("openai", SECRET_CANARY), /拒绝保存/);
+      assert.equal(existsSync(path.join(dir, ".master.key")), false, `${platform} must not write plaintext .master.key`);
+      assert.equal(existsSync(store.filePath), false, `${platform} must not write keys.json`);
+    });
+  }
 });

@@ -1,11 +1,12 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 @import "../styles/tokens.css";
 @import "../styles/console.css";
 @import "../styles/halden.css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"], [data-horizontal]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"], [data-vertical]));
 
 @theme inline {
   --color-background: var(--background);

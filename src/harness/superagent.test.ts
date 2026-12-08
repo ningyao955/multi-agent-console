@@ -313,6 +313,7 @@ test("HarnessSupervisor restarts crashed harness, cancels stalled running turns,
     const supervisor = new HarnessSupervisor({
       dataDir: dir,
       harnessUrl: "http://127.0.0.1:3999",
+      authToken: "watchdog-test-token",
       intervalMs: 60_000,
       stallTimeoutMs: 5_000,
       spawnChild: () => {
@@ -335,6 +336,8 @@ test("HarnessSupervisor restarts crashed harness, cancels stalled running turns,
       },
       fetchImpl: async (input, init) => {
         const url = String(input);
+        const auth = new Headers(init?.headers).get("authorization");
+        assert.equal(auth, "Bearer watchdog-test-token");
         if (url.endsWith("/health")) {
           return new Response(JSON.stringify({ ok: true }), { status: 200 });
         }
@@ -408,21 +411,23 @@ test("Harness HTTP server exposes /intake/* and /watchdog/status routes", async 
       dataDir: dir,
     });
     try {
-      const policyRes = await fetch(`${handle.url}/intake/policy`);
+      const authHeaders = { Authorization: `Bearer ${handle.authToken}` };
+
+      const policyRes = await fetch(`${handle.url}/intake/policy`, { headers: authHeaders });
       assert.equal(policyRes.status, 200);
       const policyBody = (await policyRes.json()) as { policy: { mode: string } };
       assert.equal(policyBody.policy.mode, "observe");
 
       const putRes = await fetch(`${handle.url}/intake/policy`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "auto" }),
       });
       assert.equal(putRes.status, 200);
 
       const evRes = await fetch(`${handle.url}/intake/events`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({
           projectId: "proj-http",
           source: "github_issue",
@@ -436,7 +441,7 @@ test("Harness HTTP server exposes /intake/* and /watchdog/status routes", async 
       const evBody = (await evRes.json()) as { decision: string };
       assert.equal(evBody.decision, "accept");
 
-      const wdRes = await fetch(`${handle.url}/watchdog/status`);
+      const wdRes = await fetch(`${handle.url}/watchdog/status`, { headers: authHeaders });
       assert.equal(wdRes.status, 200);
       const wdBody = (await wdRes.json()) as { status: { state: string } };
       assert.equal(wdBody.status.state, "standalone");
@@ -598,16 +603,18 @@ test("GitHubPoller polls issues/PRs/comments into IntakeManager with dedupe, fol
     });
 
     try {
+      const authHeaders = { Authorization: `Bearer ${handle.authToken}` };
+
       // Save GitHub token into local keyStore; verify zero leakage in poller config & HTTP responses.
       const saveKeyRes = await fetch(`${handle.url}/storage/keys/github`, {
         method: "PUT",
-        headers: { "X-Console-Key": ghSecret },
+        headers: { ...authHeaders, "X-Console-Key": ghSecret },
       });
       assert.equal(saveKeyRes.status, 200);
 
       const putPoller = await fetch(`${handle.url}/intake/poller`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({
           enabled: false,
           projectId: "proj-gh",
@@ -628,7 +635,10 @@ test("GitHubPoller polls issues/PRs/comments into IntakeManager with dedupe, fol
       assert.equal(configDisk.includes(ghSecret), false, "github-poller.json must never persist token");
 
       // Phase 1 (observe mode): issue #42 -> would_accept, bot PR #43 -> ignore
-      const run1 = await fetch(`${handle.url}/intake/poller/poll-now`, { method: "POST" });
+      const run1 = await fetch(`${handle.url}/intake/poller/poll-now`, {
+        method: "POST",
+        headers: authHeaders,
+      });
       assert.equal(run1.status, 200);
       const run1Body = (await run1.json()) as {
         processedItems: number;
@@ -641,18 +651,24 @@ test("GitHubPoller polls issues/PRs/comments into IntakeManager with dedupe, fol
       assert.equal(run1Body.ignoredCount, 1);
 
       // Re-polling same phase deduplicates cleanly
-      const run1Dup = await fetch(`${handle.url}/intake/poller/poll-now`, { method: "POST" });
+      const run1Dup = await fetch(`${handle.url}/intake/poller/poll-now`, {
+        method: "POST",
+        headers: authHeaders,
+      });
       const run1DupBody = (await run1Dup.json()) as { processedItems: number };
       assert.equal(run1DupBody.processedItems, 0);
 
       // Switch to auto mode, advance to phase 2 (issue #50 + follow-up comment on #50)
       await fetch(`${handle.url}/intake/policy`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...authHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "auto" }),
       });
       phase = 2;
-      const run2 = await fetch(`${handle.url}/intake/poller/poll-now`, { method: "POST" });
+      const run2 = await fetch(`${handle.url}/intake/poller/poll-now`, {
+        method: "POST",
+        headers: authHeaders,
+      });
       const run2Body = (await run2.json()) as {
         processedItems: number;
         acceptedCount: number;
@@ -664,12 +680,15 @@ test("GitHubPoller polls issues/PRs/comments into IntakeManager with dedupe, fol
 
       // Verify /workspaces GET + DELETE routes
       await prepareTaskWorkspace({ dataDir: dir, taskId: "task-http-ws" });
-      const wsListRes = await fetch(`${handle.url}/workspaces`);
+      const wsListRes = await fetch(`${handle.url}/workspaces`, { headers: authHeaders });
       assert.equal(wsListRes.status, 200);
       const wsListBody = (await wsListRes.json()) as { workspaces: { taskId: string }[] };
       assert.ok(wsListBody.workspaces.some((w) => w.taskId === "task-http-ws"));
 
-      const wsDelRes = await fetch(`${handle.url}/workspaces/task-http-ws`, { method: "DELETE" });
+      const wsDelRes = await fetch(`${handle.url}/workspaces/task-http-ws`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
       assert.equal(wsDelRes.status, 200);
       const wsDelBody = (await wsDelRes.json()) as { removed: boolean };
       assert.equal(wsDelBody.removed, true);

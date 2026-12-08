@@ -27,10 +27,12 @@ import { GitHubPoller } from "./github-poller";
 import { IntakeManager } from "./intake";
 import { checkModelWithKey } from "./llm-client";
 import { importLegacyPayload, LocalKeyStore, LocalStateStore } from "./storage";
+import { HARNESS_VERSION } from "./version";
 import { listTaskWorkspaces, removeTaskWorkspace } from "./workspaces";
 
 export interface HarnessServerOptions extends Partial<HarnessRuntimeOptions> {
   port?: number;
+  authToken?: string;
 }
 
 export interface HarnessServerHandle {
@@ -43,6 +45,7 @@ export interface HarnessServerHandle {
   ciHealer: CiHealer;
   port: number;
   url: string;
+  authToken: string;
   close: () => Promise<void>;
 }
 
@@ -60,9 +63,20 @@ function corsHeaders(origin: string | undefined): Record<string, string> {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Last-Event-ID, X-Console-Key, X-Console-Keys-Map, X-Console-GitHub-Token",
+      "Authorization, Content-Type, Last-Event-ID, X-Console-Key, X-Console-Keys-Map, X-Console-GitHub-Token",
     Vary: "Origin",
   };
+}
+
+function hasValidBearerToken(req: IncomingMessage, expectedToken: string): boolean {
+  const auth = req.headers.authorization;
+  if (typeof auth !== "string") return false;
+  const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  if (!match?.[1]) return false;
+  const providedBuf = Buffer.from(match[1].trim(), "utf8");
+  const expectedBuf = Buffer.from(expectedToken, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
 function sendJson(
@@ -135,6 +149,10 @@ export async function createHarnessServer(
 ): Promise<HarnessServerHandle> {
   const workspaceRoot = path.resolve(options.workspaceRoot ?? process.cwd());
   const dataDir = path.resolve(options.dataDir ?? defaultDataDir());
+  const authToken =
+    typeof options.authToken === "string" && options.authToken.trim().length > 0
+      ? options.authToken.trim()
+      : crypto.randomBytes(32).toString("hex");
   const runtime = new HarnessRuntime({
     workspaceRoot,
     dataDir,
@@ -261,7 +279,24 @@ export async function createHarnessServer(
     const pathname = url.pathname;
 
     try {
+      const authorized = hasValidBearerToken(req, authToken);
+
       if (req.method === "GET" && pathname === "/health") {
+        if (!authorized) {
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              service: "yishitang-harness",
+              version: HARNESS_VERSION,
+              authRequired: true,
+              authenticated: false,
+            },
+            origin,
+          );
+          return;
+        }
         const activeTurns = runtime
           .listTurns()
           .filter((t) => t.status === "running" || t.status === "paused" || t.status === "awaiting_approval")
@@ -270,7 +305,9 @@ export async function createHarnessServer(
         const health: HarnessHealth = {
           ok: true,
           service: "yishitang-harness",
-          version: "0.1.0",
+          version: HARNESS_VERSION,
+          authRequired: true,
+          authenticated: true,
           workspaceRoot,
           dataDir,
           activeTurns,
@@ -278,6 +315,13 @@ export async function createHarnessServer(
           externalWatchdog,
         };
         sendJson(res, 200, health, origin);
+        return;
+      }
+
+      // Hard boundary: every operational/approval/key/turn/SSE route requires the per-instance Bearer token
+      // so other local processes on 127.0.0.1 cannot approve pending requests or control the harness.
+      if (!authorized) {
+        sendJson(res, 401, { error: "未授权：缺少或无效的本机引擎访问令牌。" }, origin);
         return;
       }
 
@@ -756,6 +800,7 @@ export async function createHarnessServer(
     ciHealer,
     port: boundPort,
     url: boundUrl,
+    authToken,
     close: () => {
       githubPoller.stop();
       ciHealer.stop();

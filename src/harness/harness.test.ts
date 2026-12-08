@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { resolveEffectivePermissionMode, type HarnessEvent } from "@/lib/harness/protocol";
 import { HarnessRuntime } from "./agent-loop";
 import { callLlmTurn, checkModelWithKey } from "./llm-client";
-import { evaluatePermission } from "./permissions";
+import { analyzeCommandRisk, evaluatePermission, isDestructiveCommand, isGitPushCommand } from "./permissions";
 import { createHarnessServer } from "./server";
-import { executeBuiltinTool } from "./tools";
+import { executeBuiltinTool, isBlockedHostname, isBlockedIpAddress } from "./tools";
 
 const CANARY_KEY = "sk-canary-9988776655";
 
@@ -81,6 +81,83 @@ test("builtin tools handle workspace files, block path traversal, run commands, 
     assert.equal(ssrf.ok, false);
     assert.match(ssrf.output, /阻止/);
 
+    // IPv6-mapped IPv4 loopback & cloud metadata & CGNAT must be blocked
+    assert.equal(isBlockedIpAddress("::ffff:127.0.0.1"), true);
+    assert.equal(isBlockedIpAddress("::ffff:7f00:1"), true);
+    assert.equal(isBlockedIpAddress("100.64.0.1"), true);
+    assert.equal(isBlockedHostname("metadata.google.internal"), true);
+
+    const ssrfMapped = await executeBuiltinTool(
+      "web_fetch",
+      { url: "http://[::ffff:127.0.0.1]:3141/requests/pending" },
+      { workspaceRoot: workspace },
+    );
+    assert.equal(ssrfMapped.ok, false);
+    assert.match(ssrfMapped.output, /阻止/);
+
+    // Redirect from public domain into localhost / metadata IP must be blocked before following
+    let redirectFetchedInternal = false;
+    const ssrfRedirect = await executeBuiltinTool(
+      "web_fetch",
+      { url: "https://public.example/start" },
+      {
+        workspaceRoot: workspace,
+        fetchImpl: async (url, init) => {
+          assert.equal(init?.redirect, "manual");
+          if (url.includes("127.0.0.1") || url.includes("169.254.169.254")) {
+            redirectFetchedInternal = true;
+            return new Response("secret-internal-data", { status: 200 });
+          }
+          return new Response("", {
+            status: 302,
+            headers: { location: "http://127.0.0.1:3141/requests/pending" },
+          });
+        },
+      },
+    );
+    assert.equal(ssrfRedirect.ok, false);
+    assert.equal(redirectFetchedInternal, false, "web_fetch must never follow redirect into loopback/internal IP");
+    assert.match(ssrfRedirect.output, /重定向目标被拦截/);
+
+    // DNS resolution to private IP must also be blocked
+    let dnsFetchedInternal = false;
+    const ssrfDns = await executeBuiltinTool(
+      "web_fetch",
+      { url: "https://rebind.example/page" },
+      {
+        workspaceRoot: workspace,
+        lookupImpl: async () => ["10.0.0.5"],
+        fetchImpl: async () => {
+          dnsFetchedInternal = true;
+          return new Response("internal", { status: 200 });
+        },
+      },
+    );
+    assert.equal(ssrfDns.ok, false);
+    assert.equal(dnsFetchedInternal, false);
+    assert.match(ssrfDns.output, /解析到内网或本机地址/);
+
+    // Valid public-to-public redirect succeeds
+    const validRedirect = await executeBuiltinTool(
+      "web_fetch",
+      { url: "https://example.com/old" },
+      {
+        workspaceRoot: workspace,
+        lookupImpl: async () => ["93.184.216.34"],
+        fetchImpl: async (url) => {
+          if (url === "https://example.com/old") {
+            return new Response("", { status: 301, headers: { location: "/new" } });
+          }
+          return new Response("<html><body><p>Moved OK</p></body></html>", {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        },
+      },
+    );
+    assert.equal(validRedirect.ok, true);
+    assert.match(validRedirect.output, /Moved OK/);
+
     const fetched = await executeBuiltinTool(
       "web_fetch",
       { url: "https://example.com/page" },
@@ -118,15 +195,43 @@ test("builtin tools handle workspace files, block path traversal, run commands, 
   });
 });
 
-test("permission matrix enforces ask / auto_edit / delegate / full_access and session override", () => {
+test("permission matrix enforces ask / auto_edit / delegate / full_access, always gates run_command, and parses git flags", () => {
   assert.equal(evaluatePermission("read_file", { path: "a.txt" }, "ask").decision, "allow");
   assert.equal(evaluatePermission("write_file", { path: "a.txt", content: "x" }, "ask").decision, "ask");
   assert.equal(evaluatePermission("write_file", { path: "a.txt", content: "x" }, "auto_edit").decision, "allow");
   assert.equal(evaluatePermission("web_fetch", { url: "https://example.com" }, "auto_edit").decision, "ask");
   assert.equal(evaluatePermission("web_fetch", { url: "https://example.com" }, "delegate").decision, "allow");
-  assert.equal(evaluatePermission("run_command", { command: "git status" }, "delegate").decision, "allow");
-  assert.equal(evaluatePermission("run_command", { command: "rm -rf /tmp/x" }, "delegate").decision, "ask");
-  assert.equal(evaluatePermission("run_command", { command: "git push origin main" }, "delegate").decision, "ask");
+
+  // run_command must ALWAYS require approval across all 4 modes (including chat full_access & delegate).
+  for (const mode of ["ask", "auto_edit", "delegate", "full_access"] as const) {
+    assert.equal(
+      evaluatePermission("run_command", { command: "git status" }, mode).decision,
+      "ask",
+      `run_command must always ask in ${mode} mode`,
+    );
+    assert.equal(
+      evaluatePermission("run_command", { command: "git -C repo push origin main" }, mode).decision,
+      "ask",
+    );
+  }
+
+  // Flag-aware shell tokenizer must detect flag-obfuscated git push and destructive commands.
+  assert.equal(isGitPushCommand("git -C repo push"), true);
+  assert.equal(isGitPushCommand("git --git-dir=/tmp/.git -c user.name=bot push origin main"), true);
+  assert.equal(isGitPushCommand("echo ok && git -C ./sub push"), true);
+  assert.equal(isGitPushCommand('bash -c "git -C repo push"'), true);
+  assert.equal(isDestructiveCommand("git -C repo reset --hard HEAD~1"), true);
+  assert.equal(isDestructiveCommand("git --work-tree=. clean -fd"), true);
+  assert.equal(isDestructiveCommand("rm -f -r ./dist"), true);
+  assert.equal(isDestructiveCommand("gh -R org/repo pr merge 12"), true);
+  assert.equal(isDestructiveCommand("git -C repo status"), false);
+
+  const pushEval = evaluatePermission("run_command", { command: "git -C repo push" }, "full_access");
+  assert.equal(pushEval.decision, "ask");
+  assert.equal(pushEval.actionType, "push");
+  assert.equal(pushEval.title, "执行高危命令");
+  assert.ok(analyzeCommandRisk("git -C repo push").reasons.length > 0);
+
   assert.equal(
     evaluatePermission("github_api", { endpoint: "/repos/a/b/issues", method: "POST" }, "delegate").decision,
     "ask",
@@ -138,6 +243,82 @@ test("permission matrix enforces ask / auto_edit / delegate / full_access and se
   assert.equal(resolveEffectivePermissionMode("full_access", "ask", "delegate"), "full_access");
   assert.equal(resolveEffectivePermissionMode(undefined, "auto_edit", "delegate"), "delegate");
   assert.equal(resolveEffectivePermissionMode(undefined, "auto_edit", undefined), "auto_edit");
+});
+
+test("chat turns in full_access mode (without taskId) still require approval before running run_command", async () => {
+  await withTempDirs(async ({ workspace, dataDir }) => {
+    let step = 0;
+    const runtime = new HarnessRuntime({
+      workspaceRoot: workspace,
+      dataDir,
+      fetchImpl: async () => {
+        step += 1;
+        if (step === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: "",
+                    tool_calls: [
+                      {
+                        id: "tc-chat-cmd",
+                        type: "function",
+                        function: {
+                          name: "run_command",
+                          arguments: JSON.stringify({ command: 'node -e "console.log(123)"' }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "已执行" } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    const openedTools: string[] = [];
+    runtime.eventLog.subscribe((evt) => {
+      if (evt.type === "request.opened") {
+        openedTools.push(evt.toolName);
+        queueMicrotask(() => runtime.resolveRequest(evt.requestId, { decision: "rejected" }));
+      }
+    });
+
+    const started = await runtime.startTurn(
+      {
+        projectId: "proj-chat",
+        sessionId: "sess-chat-full-access",
+        // Intentionally NO taskId (pure chat session)
+        permissionMode: "full_access",
+        agent: {
+          id: "lead-chat",
+          name: "宗主",
+          role: "协调",
+          projectRole: "lead",
+          permissionMode: "full_access",
+          model: {
+            provider: "openai",
+            modelId: "gpt-4.1",
+            channel: "api_key",
+            credentialRef: "key:openai",
+          },
+        },
+        userText: "帮我跑一条命令",
+      },
+      { keysByProvider: { openai: CANARY_KEY } },
+    );
+
+    assert.equal(await runtime.waitForTurn(started.turnId), "rejected");
+    assert.deepEqual(openedTools, ["run_command"]);
+  });
 });
 
 test("tool loop handles approval, NDJSON persistence, and keeps API keys out of logs", async () => {
@@ -651,21 +832,50 @@ test("HTTP + SSE server rejects untrusted Origin, streams live events, and repla
     });
 
     try {
+      const authHeaders = { Authorization: `Bearer ${handle.authToken}` };
+
       const evil = await fetch(`${handle.url}/health`, {
         headers: { Origin: "https://evil.example" },
       });
       assert.equal(evil.status, 403);
 
+      // Unauthenticated local process gets minimal /health only and 401 on all operational endpoints
+      const unauthHealthRes = await fetch(`${handle.url}/health`);
+      assert.equal(unauthHealthRes.status, 200);
+      const unauthHealth = (await unauthHealthRes.json()) as {
+        ok: boolean;
+        authenticated?: boolean;
+        workspaceRoot?: string;
+      };
+      assert.equal(unauthHealth.ok, true);
+      assert.equal(unauthHealth.authenticated, false);
+      assert.equal(unauthHealth.workspaceRoot, undefined);
+
+      assert.equal((await fetch(`${handle.url}/requests/pending`)).status, 401);
+      assert.equal((await fetch(`${handle.url}/events`)).status, 401);
+      assert.equal(
+        (
+          await fetch(`${handle.url}/requests/req-forged/resolve`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ decision: "approved" }),
+          })
+        ).status,
+        401,
+      );
+
       const healthRes = await fetch(`${handle.url}/health`, {
-        headers: { Origin: "http://127.0.0.1:3000" },
+        headers: { ...authHeaders, Origin: "http://127.0.0.1:3000" },
       });
       assert.equal(healthRes.status, 200);
-      const health = (await healthRes.json()) as { ok: boolean; service: string };
+      const health = (await healthRes.json()) as { ok: boolean; service: string; authenticated?: boolean };
       assert.equal(health.ok, true);
       assert.equal(health.service, "yishitang-harness");
+      assert.equal(health.authenticated, true);
 
       const sseController = new AbortController();
       const sseRes = await fetch(`${handle.url}/events?sessionId=sess-http`, {
+        headers: authHeaders,
         signal: sseController.signal,
       });
       assert.equal(sseRes.status, 200);
@@ -677,6 +887,7 @@ test("HTTP + SSE server rejects untrusted Origin, streams live events, and repla
       const turnRes = await fetch(`${handle.url}/turns`, {
         method: "POST",
         headers: {
+          ...authHeaders,
           "Content-Type": "application/json",
           "X-Console-Key": CANARY_KEY,
         },
@@ -716,9 +927,17 @@ test("HTTP + SSE server rejects untrusted Origin, streams live events, and repla
           received.push(evt);
           if (evt.type === "request.opened" && !resolved) {
             resolved = true;
-            const res = await fetch(`${handle.url}/requests/${evt.requestId}/resolve`, {
+            // Verify another local process WITHOUT the Bearer token cannot approve this real pending request!
+            const forgedRes = await fetch(`${handle.url}/requests/${evt.requestId}/resolve`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ decision: "approved" }),
+            });
+            assert.equal(forgedRes.status, 401);
+
+            const res = await fetch(`${handle.url}/requests/${evt.requestId}/resolve`, {
+              method: "POST",
+              headers: { ...authHeaders, "Content-Type": "application/json" },
               body: JSON.stringify({ decision: "approved" }),
             });
             assert.equal(res.status, 200);
@@ -733,7 +952,9 @@ test("HTTP + SSE server rejects untrusted Origin, streams live events, and repla
       assert.ok(received.some((e) => e.type === "turn.completed" && e.outcome === "completed"));
       assert.equal(await readFile(path.join(workspace, "sse.txt"), "utf8"), "via-sse");
 
-      const replayRes = await fetch(`${handle.url}/sessions/sess-http/events?afterSeq=1`);
+      const replayRes = await fetch(`${handle.url}/sessions/sess-http/events?afterSeq=1`, {
+        headers: authHeaders,
+      });
       assert.equal(replayRes.status, 200);
       const replayBody = (await replayRes.json()) as { events: HarnessEvent[] };
       assert.ok(replayBody.events.length >= 3);

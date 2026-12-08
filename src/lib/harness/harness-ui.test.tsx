@@ -1636,6 +1636,47 @@ test("Security Audit UI: desktop KeyPanel skips localStorage, full_access requir
     assert.equal(checkedViaHarness.length, 1, "desktop key check must route through local Harness");
     assert.equal(webCheckCalled, false, "desktop key check must not fall back to web /api/providers/check");
 
+    // 2b. Verify fail-closed encryption error from local Harness surfaces clearly without writing localStorage.
+    setHarnessClientOverride({
+      isLocalHost: () => true,
+      probe: async () => ({
+        ok: true,
+        service: "yishitang-harness",
+        version: "0.3.4",
+        workspaceRoot: "/tmp/ws",
+        dataDir: "/home/user/.yishitang",
+        activeTurns: 0,
+        pendingRequests: 0,
+      }),
+      fetchKeyTails: async () => ({ ...harnessTails }),
+      saveKey: async () => ({
+        present: false,
+        tail: null,
+        error: "安全拒绝：Windows DPAPI 主密钥加密失败，已拒绝保存密钥（不会退回明文落盘）。",
+      }),
+      fetchPending: async () => [],
+      subscribeEvents: (_onEvent, onStatus) => {
+        onStatus?.("connected");
+        return () => {};
+      },
+    });
+    const xaiInput = dom.window.document.querySelector("[data-testid='key-input-xai']");
+    assert.ok(xaiInput instanceof dom.window.HTMLInputElement);
+    await React.act(async () => {
+      nativeSetter?.call(xaiInput, "xai-fail-closed-test-5566");
+      xaiInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    const xaiSaveBtn = dom.window.document.querySelector("[data-testid='key-save-xai']");
+    assert.ok(xaiSaveBtn instanceof dom.window.HTMLButtonElement);
+    await React.act(async () => {
+      xaiSaveBtn.click();
+    });
+    assert.match(
+      dom.window.document.querySelector("[data-testid='key-save-error-xai']")?.textContent ?? "",
+      /拒绝保存密钥/,
+    );
+    assert.equal(dom.window.localStorage.getItem(USER_KEYS_STORAGE), null);
+
     // 3. Verify SessionsView gates full_access behind confirmation + renders persistent warning banner.
     await React.act(async () => {
       root.render(

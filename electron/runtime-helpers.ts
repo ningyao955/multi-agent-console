@@ -34,11 +34,18 @@ export function parseHarnessUrlArg(argv: string[]): string | null {
   return null;
 }
 
-export async function waitForHttpReady(url: string, timeoutMs = 15_000): Promise<boolean> {
+export async function waitForHttpReady(
+  url: string,
+  timeoutMs = 15_000,
+  options?: { headers?: Record<string, string> },
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(1_500) });
+      const res = await fetch(url, {
+        headers: options?.headers,
+        signal: AbortSignal.timeout(1_500),
+      });
       if (res.ok || res.status < 500) return true;
     } catch {
       // Not listening yet

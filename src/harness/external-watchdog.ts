@@ -18,6 +18,7 @@ export interface SupervisedChild {
 export interface HarnessSupervisorOptions {
   dataDir: string;
   harnessUrl: string;
+  authToken?: string;
   intervalMs?: number;
   stallTimeoutMs?: number;
   maxHealthFailures?: number;
@@ -78,6 +79,7 @@ export function createNodeHarnessSpawner(input: {
   port: number;
   workspaceRoot: string;
   dataDir: string;
+  authToken?: string;
 }): () => SupervisedChild {
   return () => {
     const child = spawn(
@@ -97,6 +99,7 @@ export function createNodeHarnessSpawner(input: {
         cwd: input.workspaceRoot,
         env: {
           ...process.env,
+          ...(input.authToken ? { YISHITANG_HARNESS_TOKEN: input.authToken } : {}),
           ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -124,6 +127,7 @@ export function createNodeHarnessSpawner(input: {
 export class HarnessSupervisor {
   private readonly dataDir: string;
   private readonly harnessUrl: string;
+  private readonly authToken?: string;
   private readonly intervalMs: number;
   private readonly stallTimeoutMs: number;
   private readonly maxHealthFailures: number;
@@ -144,6 +148,7 @@ export class HarnessSupervisor {
   constructor(options: HarnessSupervisorOptions) {
     this.dataDir = options.dataDir;
     this.harnessUrl = options.harnessUrl.replace(/\/+$/, "");
+    this.authToken = options.authToken?.trim() || undefined;
     this.intervalMs = options.intervalMs ?? 5_000;
     this.stallTimeoutMs = options.stallTimeoutMs ?? 120_000;
     this.maxHealthFailures = options.maxHealthFailures ?? 3;
@@ -227,8 +232,13 @@ export class HarnessSupervisor {
     const now = new Date().toISOString();
     this.lastCheckAt = now;
 
+    const authHeaders = this.authToken
+      ? { Authorization: `Bearer ${this.authToken}` }
+      : undefined;
+
     try {
       const healthRes = await this.fetchImpl(`${this.harnessUrl}/health`, {
+        headers: authHeaders,
         signal: AbortSignal.timeout(2_500),
       });
       if (!healthRes.ok) throw new Error(`HTTP ${healthRes.status}`);
@@ -251,6 +261,7 @@ export class HarnessSupervisor {
 
     try {
       const turnsRes = await this.fetchImpl(`${this.harnessUrl}/turns`, {
+        headers: authHeaders,
         signal: AbortSignal.timeout(2_500),
       });
       if (turnsRes.ok) {
@@ -264,7 +275,7 @@ export class HarnessSupervisor {
           if (Number.isFinite(updatedMs) && nowMs - updatedMs > this.stallTimeoutMs) {
             await this.fetchImpl(
               `${this.harnessUrl}/turns/${encodeURIComponent(turn.turnId)}/cancel`,
-              { method: "POST" },
+              { method: "POST", headers: authHeaders },
             );
             await this.recordIncident({
               kind: "turn_stalled",

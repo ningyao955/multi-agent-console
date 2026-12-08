@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,36 @@ import type { TaskWorkspaceInfo } from "@/lib/harness/protocol";
 const execFileAsync = promisify(execFile);
 const SAFE_TASK_ID = /[^a-zA-Z0-9._-]/g;
 const SAFE_BRANCH_PART = /[^a-zA-Z0-9._/-]/g;
+const GIT_LOCK_ERROR_RE = /(?:\.lock|unable to create.*lock|cannot lock ref|another git process|index\.lock)/i;
+
+const repoWorktreeQueues = new Map<string, Promise<void>>();
+const indexWriteQueues = new Map<string, Promise<void>>();
+
+function normalizeLockKey(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function enqueueByKey<T>(
+  queues: Map<string, Promise<void>>,
+  rawKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const key = normalizeLockKey(rawKey);
+  const prev = queues.get(key) ?? Promise.resolve();
+  const run = prev.catch(() => undefined).then(task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  queues.set(key, tail);
+  void tail.finally(() => {
+    if (queues.get(key) === tail) {
+      queues.delete(key);
+    }
+  });
+  return run;
+}
 
 export function sanitizeTaskWorkspaceId(taskId: string): string {
   const cleaned = taskId.replace(SAFE_TASK_ID, "_");
@@ -31,7 +62,7 @@ async function runGit(cwd: string, args: string[]): Promise<{ ok: boolean; stdou
   try {
     const { stdout, stderr } = await execFileAsync("git", args, {
       cwd,
-      timeout: 15_000,
+      timeout: 20_000,
       windowsHide: true,
     });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
@@ -43,6 +74,23 @@ async function runGit(cwd: string, args: string[]): Promise<{ ok: boolean; stdou
       stderr: String(err.stderr ?? err.message ?? "").trim(),
     };
   }
+}
+
+export async function runGitWithLockRetry(
+  cwd: string,
+  args: string[],
+  maxAttempts = 4,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  let lastResult = await runGit(cwd, args);
+  for (let attempt = 1; attempt < maxAttempts && !lastResult.ok; attempt += 1) {
+    if (!GIT_LOCK_ERROR_RE.test(lastResult.stderr)) {
+      break;
+    }
+    const delayMs = 120 * attempt + Math.floor(Math.random() * 80);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    lastResult = await runGit(cwd, args);
+  }
+  return lastResult;
 }
 
 function workspacesIndexPath(dataDir: string): string {
@@ -66,9 +114,21 @@ async function writeWorkspaceIndex(
 ): Promise<void> {
   const target = workspacesIndexPath(dataDir);
   await mkdir(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${target}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   await writeFile(tmp, JSON.stringify(index, null, 2), "utf8");
   await rename(tmp, target);
+}
+
+async function mutateWorkspaceIndex(
+  dataDir: string,
+  updater: (index: Record<string, TaskWorkspaceInfo>) => void,
+): Promise<Record<string, TaskWorkspaceInfo>> {
+  return enqueueByKey(indexWriteQueues, dataDir, async () => {
+    const index = await readWorkspaceIndex(dataDir);
+    updater(index);
+    await writeWorkspaceIndex(dataDir, index);
+    return index;
+  });
 }
 
 async function detectGitRepo(
@@ -77,9 +137,9 @@ async function detectGitRepo(
   if (!candidateDir) return null;
   const resolved = path.resolve(candidateDir);
   if (!existsSync(resolved)) return null;
-  const top = await runGit(resolved, ["rev-parse", "--show-toplevel"]);
+  const top = await runGitWithLockRetry(resolved, ["rev-parse", "--show-toplevel"]);
   if (!top.ok || !top.stdout) return null;
-  const head = await runGit(top.stdout, ["rev-parse", "--verify", "HEAD"]);
+  const head = await runGitWithLockRetry(top.stdout, ["rev-parse", "--verify", "HEAD"]);
   if (!head.ok || !head.stdout) return null;
   return { repoRoot: path.resolve(top.stdout), headCommit: head.stdout };
 }
@@ -100,68 +160,78 @@ export async function prepareTaskWorkspace(options: {
   const workspacesParent = path.dirname(dir);
   await mkdir(workspacesParent, { recursive: true });
 
-  const index = await readWorkspaceIndex(options.dataDir);
   const repo = await detectGitRepo(options.sourceWorkspaceRoot);
   const now = new Date().toISOString();
 
   if (repo) {
-    const branch = taskBranchName(options.taskId, options.branchPrefix);
-    const gitMarker = path.join(dir, ".git");
+    // Serialize git worktree creation per repository so concurrent DAG tasks
+    // never race on shared .git/config.lock, packed-refs.lock, or worktree refs.
+    const created = await enqueueByKey(repoWorktreeQueues, repo.repoRoot, async () => {
+      const existingIndex = await readWorkspaceIndex(options.dataDir);
+      const branch = taskBranchName(options.taskId, options.branchPrefix);
+      const gitMarker = path.join(dir, ".git");
 
-    if (existsSync(gitMarker)) {
-      const currentBranch = await runGit(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-      const existing: TaskWorkspaceInfo = {
-        taskId: options.taskId,
-        workspaceDir: dir,
-        mode: "git_worktree",
-        repoRoot: repo.repoRoot,
-        branchName: currentBranch.ok && currentBranch.stdout ? currentBranch.stdout : branch,
-        baseCommit: index[options.taskId]?.baseCommit ?? repo.headCommit,
-        createdAt: index[options.taskId]?.createdAt ?? now,
-      };
-      index[options.taskId] = existing;
-      await writeWorkspaceIndex(options.dataDir, index);
-      return existing;
-    }
-
-    // If a plain empty or stale directory exists without .git, remove only if empty or skip to plain dir.
-    if (!existsSync(dir)) {
-      const branchExists = await runGit(repo.repoRoot, [
-        "show-ref",
-        "--verify",
-        "--quiet",
-        `refs/heads/${branch}`,
-      ]);
-      const addArgs = branchExists.ok
-        ? ["worktree", "add", dir, branch]
-        : ["worktree", "add", "-b", branch, dir, "HEAD"];
-      const added = await runGit(repo.repoRoot, addArgs);
-      if (added.ok && existsSync(dir)) {
-        const info: TaskWorkspaceInfo = {
+      if (existsSync(gitMarker)) {
+        const currentBranch = await runGitWithLockRetry(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+        const existing: TaskWorkspaceInfo = {
           taskId: options.taskId,
           workspaceDir: dir,
           mode: "git_worktree",
           repoRoot: repo.repoRoot,
-          branchName: branch,
-          baseCommit: repo.headCommit,
-          createdAt: now,
+          branchName: currentBranch.ok && currentBranch.stdout ? currentBranch.stdout : branch,
+          baseCommit: existingIndex[options.taskId]?.baseCommit ?? repo.headCommit,
+          createdAt: existingIndex[options.taskId]?.createdAt ?? now,
         };
-        index[options.taskId] = info;
-        await writeWorkspaceIndex(options.dataDir, index);
-        return info;
+        await mutateWorkspaceIndex(options.dataDir, (idx) => {
+          idx[options.taskId] = existing;
+        });
+        return existing;
       }
-    }
+
+      if (!existsSync(dir)) {
+        const branchExists = await runGitWithLockRetry(repo.repoRoot, [
+          "show-ref",
+          "--verify",
+          "--quiet",
+          `refs/heads/${branch}`,
+        ]);
+        const addArgs = branchExists.ok
+          ? ["worktree", "add", dir, branch]
+          : ["worktree", "add", "-b", branch, dir, "HEAD"];
+        const added = await runGitWithLockRetry(repo.repoRoot, addArgs);
+        if (added.ok && existsSync(dir)) {
+          const info: TaskWorkspaceInfo = {
+            taskId: options.taskId,
+            workspaceDir: dir,
+            mode: "git_worktree",
+            repoRoot: repo.repoRoot,
+            branchName: branch,
+            baseCommit: repo.headCommit,
+            createdAt: now,
+          };
+          await mutateWorkspaceIndex(options.dataDir, (idx) => {
+            idx[options.taskId] = info;
+          });
+          return info;
+        }
+      }
+      return null;
+    });
+
+    if (created) return created;
   }
 
   await mkdir(dir, { recursive: true });
+  const existingIndex = await readWorkspaceIndex(options.dataDir);
   const fallback: TaskWorkspaceInfo = {
     taskId: options.taskId,
     workspaceDir: dir,
     mode: "directory",
-    createdAt: index[options.taskId]?.createdAt ?? now,
+    createdAt: existingIndex[options.taskId]?.createdAt ?? now,
   };
-  index[options.taskId] = fallback;
-  await writeWorkspaceIndex(options.dataDir, index);
+  await mutateWorkspaceIndex(options.dataDir, (idx) => {
+    idx[options.taskId] = fallback;
+  });
   return fallback;
 }
 
@@ -196,9 +266,12 @@ export async function removeTaskWorkspace(
 
   let removed = false;
   if (entry?.mode === "git_worktree" && entry.repoRoot && existsSync(entry.repoRoot)) {
-    const res = await runGit(entry.repoRoot, ["worktree", "remove", "--force", resolvedTarget]);
-    if (res.ok) removed = true;
-    await runGit(entry.repoRoot, ["worktree", "prune"]);
+    const repoRoot = entry.repoRoot;
+    await enqueueByKey(repoWorktreeQueues, repoRoot, async () => {
+      const res = await runGitWithLockRetry(repoRoot, ["worktree", "remove", "--force", resolvedTarget]);
+      if (res.ok) removed = true;
+      await runGitWithLockRetry(repoRoot, ["worktree", "prune"]);
+    });
   }
 
   if (existsSync(resolvedTarget)) {
@@ -207,8 +280,9 @@ export async function removeTaskWorkspace(
   }
 
   if (entry) {
-    delete index[taskId];
-    await writeWorkspaceIndex(dataDir, index);
+    await mutateWorkspaceIndex(dataDir, (idx) => {
+      delete idx[taskId];
+    });
   }
 
   return { removed, workspace: entry };

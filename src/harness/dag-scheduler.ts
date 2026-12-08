@@ -1,7 +1,5 @@
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
 import path from "node:path";
-import { promisify } from "node:util";
 import type {
   DagMergeResult,
   DagNodeSpec,
@@ -9,26 +7,10 @@ import type {
   DagPlanInput,
   DagRunState,
 } from "@/lib/harness/protocol";
-import { prepareTaskWorkspace } from "./workspaces";
-
-const execFileAsync = promisify(execFile);
+import { prepareTaskWorkspace, runGitWithLockRetry } from "./workspaces";
 
 async function runGit(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
-  try {
-    const { stdout, stderr } = await execFileAsync("git", args, {
-      cwd,
-      timeout: 20_000,
-      windowsHide: true,
-    });
-    return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
-  } catch (error) {
-    const err = error as { stdout?: string; stderr?: string; message?: string };
-    return {
-      ok: false,
-      stdout: String(err.stdout ?? "").trim(),
-      stderr: String(err.stderr ?? err.message ?? "").trim(),
-    };
-  }
+  return runGitWithLockRetry(cwd, args);
 }
 
 export interface DagValidationResult {

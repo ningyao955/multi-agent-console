@@ -126,6 +126,7 @@ export function ConnectionsView() {
   const [pollerPrs, setPollerPrs] = useState(true);
   const [pollerComments, setPollerComments] = useState(true);
   const [githubTokenInput, setGithubTokenInput] = useState("");
+  const [githubTokenError, setGithubTokenError] = useState<string | null>(null);
   const [savingPoller, setSavingPoller] = useState(false);
   const [pollingNow, setPollingNow] = useState(false);
   const [lastPollSummary, setLastPollSummary] = useState<GitHubPollRunResult | null>(null);
@@ -289,11 +290,14 @@ export function ConnectionsView() {
   async function handleSaveGitHubToken() {
     const trimmed = githubTokenInput.trim();
     if (!trimmed) return;
+    setGithubTokenError(null);
     const saved = await saveHarnessKey("github", trimmed);
-    if (saved) {
+    if (saved?.present) {
       setGithubTokenInput("");
       const nextStatus = await fetchGitHubPollerStatus();
       if (nextStatus) setPollerStatus(nextStatus);
+    } else {
+      setGithubTokenError(saved?.error ?? "本机密钥加密保存失败，已拒绝明文落盘。");
     }
   }
 
@@ -632,6 +636,11 @@ export function ConnectionsView() {
                     </Button>
                   ) : null}
                 </div>
+                {githubTokenError ? (
+                  <p className="t-xs" role="alert" data-testid="poller-token-error">
+                    {githubTokenError}
+                  </p>
+                ) : null}
               </div>
             </div>
 

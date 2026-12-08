@@ -9,6 +9,7 @@ import type {
 } from "@/lib/harness/protocol";
 import type { FetchLike } from "./llm-client";
 import type { LocalKeyStore } from "./storage";
+import { HARNESS_VERSION } from "./version";
 import { prepareTaskWorkspace } from "./workspaces";
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -353,7 +354,7 @@ export class CiHealer {
 
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
-      "User-Agent": "yishitang-ci-healer/0.3.0",
+      "User-Agent": `yishitang-ci-healer/${HARNESS_VERSION}`,
     };
     if (token) {
       headers.Authorization = `Bearer ${token}`;

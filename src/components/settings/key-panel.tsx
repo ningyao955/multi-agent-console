@@ -206,6 +206,7 @@ function KeyCard({
   const token = useSyncExternalStore(subscribeUserKeys, () => userKeyToken(provider), () => "loading");
   const [draft, setDraft] = useState("");
   const [replacing, setReplacing] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [modelId, setModelId] = useState("");
   const [check, setCheck] = useState<CheckState>({ checking: false });
   const [seenToken, setSeenToken] = useState(token);
@@ -391,6 +392,11 @@ function KeyCard({
         {view ? <span className="key-chip" data-tone={view.tone}>{view.chip}</span> : <span className="key-chip" data-tone="ink">展卷中…</span>}
       </div>
       <p className="key-line">{view ? view.line : "展卷中…"}</p>
+      {saveError ? (
+        <p className="key-line" role="alert" data-testid={`key-save-error-${provider}`}>
+          {saveError}
+        </p>
+      ) : null}
       {token === "loading" ? <div className="key-row" aria-hidden="true" /> : editing ? (
         <div className="key-row">
           <div className="field">
@@ -412,14 +418,19 @@ function KeyCard({
             const secret = draft;
             setDraft("");
             setReplacing(false);
+            setSaveError(null);
             setCheck({ checking: false });
             if (state.harnessStatus === "connected") {
               // Desktop/local harness mode: store encrypted in ~/.yishitang/keys.json only;
               // never write a plaintext duplicate into browser localStorage.
               clearUserKey(provider);
-              void saveHarnessKey(provider, secret)
-                .then(() => refreshKeyTails())
-                .then(() => runCheck(modelId, true));
+              void saveHarnessKey(provider, secret).then((saved) => {
+                if (!saved || !saved.present) {
+                  setSaveError(saved?.error ?? "本机密钥加密保存失败，已拒绝明文落盘。");
+                  return refreshKeyTails();
+                }
+                return refreshKeyTails().then(() => runCheck(modelId, true));
+              });
             } else {
               saveUserKey(provider, secret);
               runCheck(modelId, true);

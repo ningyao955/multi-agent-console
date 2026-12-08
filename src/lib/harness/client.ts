@@ -43,10 +43,17 @@ declare global {
     __YISHITANG_DESKTOP__?: {
       isDesktop?: boolean;
       harnessUrl?: string;
+      harnessToken?: string;
       platform?: string;
       updater?: DesktopUpdaterBridge;
     };
   }
+}
+
+export interface SaveKeyResult {
+  present: boolean;
+  tail: string | null;
+  error?: string;
 }
 
 export interface HarnessClientTransport {
@@ -65,7 +72,7 @@ export interface HarnessClientTransport {
   loadState?: () => Promise<HarnessStateResponse | null>;
   saveState?: (snapshot: PersistedConsole) => Promise<boolean>;
   fetchKeyTails?: () => Promise<HarnessKeyTailMap | null>;
-  saveKey?: (provider: string, secret: string) => Promise<{ present: boolean; tail: string | null } | null>;
+  saveKey?: (provider: string, secret: string) => Promise<SaveKeyResult | null>;
   deleteKey?: (provider: string) => Promise<boolean>;
   clearKeys?: () => Promise<boolean>;
   checkProviderModel?: (
@@ -127,6 +134,25 @@ export function harnessBaseUrl(): string {
   return DEFAULT_HARNESS_URL;
 }
 
+export function harnessAuthToken(): string | null {
+  if (typeof window !== "undefined" && window.__YISHITANG_DESKTOP__?.harnessToken) {
+    return window.__YISHITANG_DESKTOP__.harnessToken.trim() || null;
+  }
+  if (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_HARNESS_TOKEN) {
+    return process.env.NEXT_PUBLIC_HARNESS_TOKEN.trim() || null;
+  }
+  return null;
+}
+
+function harnessHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const token = harnessAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export function isLocalHost(): boolean {
   if (clientOverride?.isLocalHost) return clientOverride.isLocalHost();
   if (typeof window === "undefined") return false;
@@ -147,11 +173,15 @@ export async function probeHarness(): Promise<{ status: HarnessStatus; health: H
   try {
     const response = await fetch(`${harnessBaseUrl()}/health`, {
       method: "GET",
+      headers: harnessHeaders(),
       signal: AbortSignal.timeout(2_500),
     });
     if (!response.ok) return { status: "offline", health: null };
     const health = (await response.json()) as HarnessHealth;
-    return health?.ok ? { status: "connected", health } : { status: "offline", health: null };
+    if (!health?.ok || health.authenticated === false) {
+      return { status: "offline", health: null };
+    }
+    return { status: "connected", health };
   } catch {
     return { status: "offline", health: null };
   }
@@ -161,7 +191,10 @@ export async function fetchPendingHarnessRequests(): Promise<PendingApprovalItem
   if (!isLocalHost()) return [];
   if (clientOverride?.fetchPending) return clientOverride.fetchPending();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/requests/pending`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/requests/pending`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return [];
     const body = (await response.json()) as { requests?: PendingApprovalItem[] };
     return Array.isArray(body.requests) ? body.requests : [];
@@ -176,9 +209,9 @@ export async function startHarnessTurn(request: StartTurnRequest): Promise<Start
   // Never read or forward plaintext keys from browser localStorage.
   const response = await fetch(`${harnessBaseUrl()}/turns`, {
     method: "POST",
-    headers: {
+    headers: harnessHeaders({
       "Content-Type": "application/json",
-    },
+    }),
     body: JSON.stringify(request),
   });
   if (!response.ok) {
@@ -199,6 +232,7 @@ export async function pauseHarnessTurn(turnId: string): Promise<HarnessTurnSumma
   try {
     const response = await fetch(`${harnessBaseUrl()}/turns/${encodeURIComponent(turnId)}/pause`, {
       method: "POST",
+      headers: harnessHeaders(),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as { turn?: HarnessTurnSummary };
@@ -213,6 +247,7 @@ export async function resumeHarnessTurn(turnId: string): Promise<HarnessTurnSumm
   try {
     const response = await fetch(`${harnessBaseUrl()}/turns/${encodeURIComponent(turnId)}/resume`, {
       method: "POST",
+      headers: harnessHeaders(),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as { turn?: HarnessTurnSummary };
@@ -227,6 +262,7 @@ export async function cancelHarnessTurn(turnId: string): Promise<HarnessTurnSumm
   try {
     const response = await fetch(`${harnessBaseUrl()}/turns/${encodeURIComponent(turnId)}/cancel`, {
       method: "POST",
+      headers: harnessHeaders(),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as { turn?: HarnessTurnSummary };
@@ -246,7 +282,7 @@ export async function resolveHarnessRequest(
       `${harnessBaseUrl()}/requests/${encodeURIComponent(requestId)}/resolve`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: harnessHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body),
       },
     );
@@ -256,6 +292,10 @@ export async function resolveHarnessRequest(
   }
 }
 
+/**
+ * Authenticated SSE subscription via fetch() streaming so the Bearer token is
+ * passed in the Authorization header (never exposed in URL query strings).
+ */
 export function subscribeHarnessEvents(
   onEvent: (event: HarnessEvent) => void,
   onStatusChange?: (status: HarnessStatus) => void,
@@ -267,30 +307,106 @@ export function subscribeHarnessEvents(
   if (clientOverride?.subscribeEvents) {
     return clientOverride.subscribeEvents(onEvent, onStatusChange);
   }
-  if (typeof EventSource === "undefined") {
+  if (typeof fetch === "undefined") {
     return () => {};
   }
 
-  const es = new EventSource(`${harnessBaseUrl()}/events`);
-  const handle = (raw: MessageEvent<string>) => {
+  let closed = false;
+  let controller: AbortController | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastEventId = "";
+  let retryDelayMs = 1_500;
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, retryDelayMs);
+    retryDelayMs = Math.min(retryDelayMs * 2, 10_000);
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    controller = new AbortController();
     try {
-      const parsed = JSON.parse(raw.data) as HarnessEvent;
-      if (parsed && typeof parsed.type === "string") {
-        onEvent(parsed);
+      const headers = harnessHeaders({
+        Accept: "text/event-stream",
+        ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
+      });
+      const response = await fetch(`${harnessBaseUrl()}/events`, {
+        method: "GET",
+        headers,
+        signal: controller.signal,
+      });
+      if (response.status === 401 || response.status === 403) {
+        onStatusChange?.("offline");
+        return;
+      }
+      if (!response.ok || !response.body) {
+        onStatusChange?.("offline");
+        scheduleReconnect();
+        return;
+      }
+
+      retryDelayMs = 1_500;
+      onStatusChange?.("connected");
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          let frameId = "";
+          const dataLines: string[] = [];
+          for (const line of frame.split(/\r?\n/)) {
+            if (line.startsWith("id:")) {
+              frameId = line.slice(3).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trimStart());
+            }
+          }
+          if (frameId) lastEventId = frameId;
+          if (dataLines.length === 0) continue;
+          try {
+            const parsed = JSON.parse(dataLines.join("\n")) as HarnessEvent;
+            if (parsed && typeof parsed.type === "string") {
+              onEvent(parsed);
+            }
+          } catch {
+            // Ignore malformed SSE payload
+          }
+        }
+      }
+
+      if (!closed) {
+        onStatusChange?.("offline");
+        scheduleReconnect();
       }
     } catch {
-      // Ignore malformed SSE payload
+      if (!closed) {
+        onStatusChange?.("offline");
+        scheduleReconnect();
+      }
     }
   };
 
-  for (const type of ["item.started", "request.opened", "request.resolved", "turn.completed"] as const) {
-    es.addEventListener(type, handle as EventListener);
-  }
-  es.onopen = () => onStatusChange?.("connected");
-  es.onerror = () => onStatusChange?.("offline");
+  void connect();
 
   return () => {
-    es.close();
+    closed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    controller?.abort();
   };
 }
 
@@ -298,7 +414,10 @@ export async function loadHarnessState(): Promise<HarnessStateResponse | null> {
   if (!isLocalHost()) return null;
   if (clientOverride?.loadState) return clientOverride.loadState();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/storage/state`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/storage/state`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     return (await response.json()) as HarnessStateResponse;
   } catch {
@@ -312,7 +431,7 @@ export async function saveHarnessState(snapshot: PersistedConsole): Promise<bool
   try {
     const response = await fetch(`${harnessBaseUrl()}/storage/state`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(snapshot),
     });
     return response.ok;
@@ -325,7 +444,10 @@ export async function fetchHarnessKeyTails(): Promise<HarnessKeyTailMap | null> 
   if (!isLocalHost()) return null;
   if (clientOverride?.fetchKeyTails) return clientOverride.fetchKeyTails();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/storage/keys`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/storage/keys`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     const body = (await response.json()) as { keys?: HarnessKeyTailMap };
     return body.keys ?? null;
@@ -337,7 +459,7 @@ export async function fetchHarnessKeyTails(): Promise<HarnessKeyTailMap | null> 
 export async function saveHarnessKey(
   provider: string,
   secret: string,
-): Promise<{ present: boolean; tail: string | null } | null> {
+): Promise<SaveKeyResult | null> {
   if (!isLocalHost()) return null;
   if (clientOverride?.saveKey) return clientOverride.saveKey(provider, secret);
   try {
@@ -345,17 +467,26 @@ export async function saveHarnessKey(
       `${harnessBaseUrl()}/storage/keys/${encodeURIComponent(provider)}`,
       {
         method: "PUT",
-        headers: {
+        headers: harnessHeaders({
           "Content-Type": "application/json",
           "X-Console-Key": secret.trim(),
-        },
+        }),
         body: JSON.stringify({}),
       },
     );
-    if (!response.ok) return null;
-    return (await response.json()) as { present: boolean; tail: string | null };
+    if (!response.ok) {
+      let errMessage = `保存密钥失败（HTTP ${response.status}）`;
+      try {
+        const errBody = (await response.json()) as { error?: string };
+        if (errBody?.error) errMessage = errBody.error;
+      } catch {
+        // Keep status message
+      }
+      return { present: false, tail: null, error: errMessage };
+    }
+    return (await response.json()) as SaveKeyResult;
   } catch {
-    return null;
+    return { present: false, tail: null, error: "无法连接本机引擎，密钥未保存。" };
   }
 }
 
@@ -365,7 +496,7 @@ export async function deleteHarnessKey(provider: string): Promise<boolean> {
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/storage/keys/${encodeURIComponent(provider)}`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: harnessHeaders() },
     );
     return response.ok;
   } catch {
@@ -377,7 +508,10 @@ export async function clearHarnessKeys(): Promise<boolean> {
   if (!isLocalHost()) return false;
   if (clientOverride?.clearKeys) return clientOverride.clearKeys();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/storage/keys`, { method: "DELETE" });
+    const response = await fetch(`${harnessBaseUrl()}/storage/keys`, {
+      method: "DELETE",
+      headers: harnessHeaders(),
+    });
     return response.ok;
   } catch {
     return false;
@@ -402,7 +536,7 @@ export async function importLegacyToHarness(payload: {
   if (!isLocalHost()) return null;
   if (clientOverride?.importLegacy) return clientOverride.importLegacy(payload);
   try {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const headers = harnessHeaders({ "Content-Type": "application/json" });
     if (payload.keys && Object.keys(payload.keys).length > 0) {
       headers["X-Console-Keys-Map"] = encodeKeysMapBase64(payload.keys);
     }
@@ -422,7 +556,10 @@ export async function fetchIntakePolicy(): Promise<IntakePolicy | null> {
   if (!isLocalHost()) return null;
   if (clientOverride?.fetchIntakePolicy) return clientOverride.fetchIntakePolicy();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/intake/policy`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/intake/policy`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     const body = (await response.json()) as { policy?: IntakePolicy };
     return body.policy ?? null;
@@ -439,7 +576,7 @@ export async function updateIntakePolicy(
   try {
     const response = await fetch(`${harnessBaseUrl()}/intake/policy`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(patch),
     });
     if (!response.ok) return null;
@@ -454,7 +591,10 @@ export async function fetchIntakeLog(): Promise<IntakeLogEntry[]> {
   if (!isLocalHost()) return [];
   if (clientOverride?.fetchIntakeLog) return clientOverride.fetchIntakeLog();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/intake/log`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/intake/log`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return [];
     const body = (await response.json()) as { entries?: IntakeLogEntry[] };
     return Array.isArray(body.entries) ? body.entries : [];
@@ -467,7 +607,10 @@ export async function fetchIntakeRoutes(): Promise<ThreadRouteEntry[]> {
   if (!isLocalHost()) return [];
   if (clientOverride?.fetchIntakeRoutes) return clientOverride.fetchIntakeRoutes();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/intake/routes`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/intake/routes`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return [];
     const body = (await response.json()) as { routes?: ThreadRouteEntry[] };
     return Array.isArray(body.routes) ? body.routes : [];
@@ -484,7 +627,7 @@ export async function submitIntakeEvent(
   try {
     const response = await fetch(`${harnessBaseUrl()}/intake/events`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(event),
     });
     if (!response.ok) return null;
@@ -503,7 +646,10 @@ export async function fetchExternalWatchdogStatus(): Promise<{
     return clientOverride.fetchExternalWatchdogStatus();
   }
   try {
-    const response = await fetch(`${harnessBaseUrl()}/watchdog/status`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/watchdog/status`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     return (await response.json()) as {
       status: ExternalWatchdogStatus;
@@ -518,7 +664,10 @@ export async function fetchGitHubPollerStatus(): Promise<GitHubPollerStatus | nu
   if (!isLocalHost()) return null;
   if (clientOverride?.fetchGitHubPollerStatus) return clientOverride.fetchGitHubPollerStatus();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/intake/poller`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/intake/poller`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     const body = (await response.json()) as { status?: GitHubPollerStatus };
     return body.status ?? null;
@@ -535,7 +684,7 @@ export async function updateGitHubPollerConfig(
   try {
     const response = await fetch(`${harnessBaseUrl()}/intake/poller`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(patch),
     });
     if (!response.ok) return null;
@@ -552,6 +701,7 @@ export async function triggerGitHubPollNow(): Promise<GitHubPollRunResult | null
   try {
     const response = await fetch(`${harnessBaseUrl()}/intake/poller/poll-now`, {
       method: "POST",
+      headers: harnessHeaders(),
     });
     if (!response.ok) return null;
     return (await response.json()) as GitHubPollRunResult;
@@ -564,7 +714,10 @@ export async function fetchTaskWorkspaces(): Promise<TaskWorkspaceInfo[]> {
   if (!isLocalHost()) return [];
   if (clientOverride?.fetchTaskWorkspaces) return clientOverride.fetchTaskWorkspaces();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/workspaces`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/workspaces`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return [];
     const body = (await response.json()) as { workspaces?: TaskWorkspaceInfo[] };
     return Array.isArray(body.workspaces) ? body.workspaces : [];
@@ -579,7 +732,7 @@ export async function deleteTaskWorkspace(taskId: string): Promise<boolean> {
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/workspaces/${encodeURIComponent(taskId)}`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: harnessHeaders() },
     );
     return response.ok;
   } catch {
@@ -593,7 +746,7 @@ export async function fetchBudgetSnapshot(projectId: string): Promise<BudgetSnap
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/budget/${encodeURIComponent(projectId)}`,
-      { method: "GET" },
+      { method: "GET", headers: harnessHeaders() },
     );
     if (!response.ok) return null;
     const body = (await response.json()) as { snapshot?: BudgetSnapshot };
@@ -614,7 +767,7 @@ export async function updateBudgetPolicy(
       `${harnessBaseUrl()}/budget/${encodeURIComponent(projectId)}`,
       {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: harnessHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(patch),
       },
     );
@@ -632,7 +785,7 @@ export async function resetDailyBudget(projectId: string): Promise<BudgetSnapsho
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/budget/${encodeURIComponent(projectId)}/reset-daily`,
-      { method: "POST" },
+      { method: "POST", headers: harnessHeaders() },
     );
     if (!response.ok) return null;
     const body = (await response.json()) as { snapshot?: BudgetSnapshot };
@@ -648,7 +801,7 @@ export async function fetchMemories(projectId: string): Promise<MemoryEntry[]> {
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/memory/${encodeURIComponent(projectId)}`,
-      { method: "GET" },
+      { method: "GET", headers: harnessHeaders() },
     );
     if (!response.ok) return [];
     const body = (await response.json()) as { entries?: MemoryEntry[] };
@@ -669,7 +822,7 @@ export async function addMemory(
       `${harnessBaseUrl()}/memory/${encodeURIComponent(projectId)}`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: harnessHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(input),
       },
     );
@@ -687,7 +840,7 @@ export async function deleteMemory(projectId: string, entryId: string): Promise<
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/memory/${encodeURIComponent(projectId)}/${encodeURIComponent(entryId)}`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: harnessHeaders() },
     );
     return response.ok;
   } catch {
@@ -702,7 +855,7 @@ export async function fetchDagRuns(projectId?: string): Promise<DagRunState[]> {
     const target = projectId
       ? `${harnessBaseUrl()}/dag/${encodeURIComponent(projectId)}`
       : `${harnessBaseUrl()}/dag`;
-    const response = await fetch(target, { method: "GET" });
+    const response = await fetch(target, { method: "GET", headers: harnessHeaders() });
     if (!response.ok) return [];
     const body = (await response.json()) as { runs?: DagRunState[] };
     return Array.isArray(body.runs) ? body.runs : [];
@@ -715,7 +868,10 @@ export async function fetchCiHealerStatus(): Promise<CiHealerStatus | null> {
   if (!isLocalHost()) return null;
   if (clientOverride?.fetchCiHealerStatus) return clientOverride.fetchCiHealerStatus();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/ci-healer/status`, { method: "GET" });
+    const response = await fetch(`${harnessBaseUrl()}/ci-healer/status`, {
+      method: "GET",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     const body = (await response.json()) as { status?: CiHealerStatus };
     return body.status ?? null;
@@ -732,7 +888,7 @@ export async function updateCiHealerConfig(
   try {
     const response = await fetch(`${harnessBaseUrl()}/ci-healer/config`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(patch),
     });
     if (!response.ok) return null;
@@ -747,7 +903,10 @@ export async function triggerCiHealerPollNow(): Promise<CiHealPollResult | null>
   if (!isLocalHost()) return null;
   if (clientOverride?.triggerCiHealerPollNow) return clientOverride.triggerCiHealerPollNow();
   try {
-    const response = await fetch(`${harnessBaseUrl()}/ci-healer/poll-now`, { method: "POST" });
+    const response = await fetch(`${harnessBaseUrl()}/ci-healer/poll-now`, {
+      method: "POST",
+      headers: harnessHeaders(),
+    });
     if (!response.ok) return null;
     return (await response.json()) as CiHealPollResult;
   } catch {
@@ -761,7 +920,7 @@ export async function resetCiHealerAttempts(branchKey?: string): Promise<CiHeale
   try {
     const response = await fetch(`${harnessBaseUrl()}/ci-healer/reset-attempts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(branchKey ? { branchKey } : {}),
     });
     if (!response.ok) return null;
@@ -778,7 +937,7 @@ export async function fetchSandboxStatus(refresh = false): Promise<SandboxStatus
   try {
     const response = await fetch(
       `${harnessBaseUrl()}/sandbox/status${refresh ? "?refresh=1" : ""}`,
-      { method: "GET" },
+      { method: "GET", headers: harnessHeaders() },
     );
     if (!response.ok) return null;
     const body = (await response.json()) as { status?: SandboxStatus };
@@ -796,7 +955,7 @@ export async function updateSandboxConfig(
   try {
     const response = await fetch(`${harnessBaseUrl()}/sandbox/config`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(patch),
     });
     if (!response.ok) return null;
@@ -820,7 +979,7 @@ export async function checkHarnessProviderModel(
   try {
     const response = await fetch(`${harnessBaseUrl()}/providers/check`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: harnessHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ provider, modelId }),
       signal,
     });
@@ -874,6 +1033,7 @@ export async function mergeDagRun(dagId: string): Promise<DagRunState | null> {
   try {
     const response = await fetch(`${harnessBaseUrl()}/dag/${encodeURIComponent(dagId)}/merge`, {
       method: "POST",
+      headers: harnessHeaders(),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as { run?: DagRunState };
