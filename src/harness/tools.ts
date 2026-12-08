@@ -1,17 +1,22 @@
+import dns from "node:dns/promises";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import type { DockerProbeResult, SandboxConfig, ToolName } from "@/lib/harness/protocol";
 import type { FetchLike, ToolSchema } from "./llm-client";
 import { DEFAULT_SANDBOX_CONFIG, executeSandboxedCommand } from "./sandbox";
+import { HARNESS_VERSION } from "./version";
 
 const MAX_FILE_BYTES = 32 * 1024;
 const MAX_EXEC_OUTPUT = 16 * 1024;
 const MAX_WEB_BYTES = 32 * 1024;
+const MAX_WEB_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export interface ToolExecContext {
   workspaceRoot: string;
   fetchImpl?: FetchLike;
+  lookupImpl?: (hostname: string) => Promise<string[]>;
   githubApiBase?: string;
   githubToken?: string;
   allowLocalWebFetch?: boolean;
@@ -220,30 +225,113 @@ export function resolveWithinWorkspace(workspaceRoot: string, inputPath: string)
   return candidate;
 }
 
-function isBlockedHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts as [number, number, number, number];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
+  if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true;
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmark
+  if (a >= 224) return true; // Multicast & reserved/broadcast
+  return false;
+}
+
+export function isBlockedIpAddress(rawIp: string): boolean {
+  const stripped = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const ipKind = net.isIP(stripped);
+  if (ipKind === 4) {
+    return isBlockedIpv4(stripped);
+  }
+  if (ipKind === 6) {
+    if (stripped === "::" || stripped === "::1" || stripped === "0:0:0:0:0:0:0:1" || stripped === "0:0:0:0:0:0:0:0") {
+      return true;
+    }
+    // IPv4-mapped IPv6 in dotted form (::ffff:127.0.0.1)
+    const dottedMapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(stripped);
+    if (dottedMapped?.[1]) {
+      return isBlockedIpv4(dottedMapped[1]);
+    }
+    // IPv4-mapped IPv6 in URL-normalized hex form (::ffff:7f00:1)
+    const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(stripped);
+    if (hexMapped?.[1] && hexMapped[2]) {
+      const hi = parseInt(hexMapped[1], 16);
+      const lo = parseInt(hexMapped[2], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isBlockedIpv4(ipv4);
+    }
+    // Unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8)
+    const firstHextet = stripped.split(":")[0] ?? "";
+    const firstVal = parseInt(firstHextet, 16);
+    if (Number.isFinite(firstVal)) {
+      if ((firstVal & 0xfe00) === 0xfc00) return true;
+      if ((firstVal & 0xffc0) === 0xfe80) return true;
+      if ((firstVal & 0xff00) === 0xff00) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+export function isBlockedHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  if (!lower) return true;
   if (
     lower === "localhost" ||
     lower === "localhost.localdomain" ||
+    lower === "metadata" ||
+    lower === "metadata.google.internal" ||
+    lower.endsWith(".localhost") ||
     lower.endsWith(".local") ||
-    lower.endsWith(".internal")
+    lower.endsWith(".internal") ||
+    lower.endsWith(".home.arpa")
   ) {
     return true;
   }
-  const ipKind = net.isIP(lower.replace(/^\[|\]$/g, ""));
-  if (ipKind === 4) {
-    const parts = lower.split(".").map(Number);
-    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-  } else if (ipKind === 6) {
-    const stripped = lower.replace(/^\[|\]$/g, "");
-    if (stripped === "::1" || stripped === "::" || stripped.startsWith("fc") || stripped.startsWith("fd") || stripped.startsWith("fe80")) {
-      return true;
-    }
+  const stripped = lower.replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  if (net.isIP(stripped) !== 0) {
+    return isBlockedIpAddress(stripped);
   }
   return false;
+}
+
+async function defaultDnsLookup(hostname: string): Promise<string[]> {
+  const entries = await dns.lookup(hostname, { all: true });
+  return entries.map((e) => e.address);
+}
+
+async function validateWebFetchTarget(parsed: URL, ctx: ToolExecContext): Promise<string | null> {
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "只允许 http:// 或 https:// 协议。";
+  }
+  if (ctx.allowLocalWebFetch) return null;
+  if (isBlockedHostname(parsed.hostname)) {
+    return `已阻止访问内网或本机地址：${parsed.hostname}`;
+  }
+  const stripped = parsed.hostname.replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const shouldLookup = net.isIP(stripped) === 0 && (Boolean(ctx.lookupImpl) || !ctx.fetchImpl);
+  if (shouldLookup) {
+    try {
+      const lookup = ctx.lookupImpl ?? defaultDnsLookup;
+      const addresses = await lookup(parsed.hostname);
+      if (!addresses.length) {
+        return `无法解析主机地址：${parsed.hostname}`;
+      }
+      for (const addr of addresses) {
+        if (isBlockedIpAddress(addr)) {
+          return `已阻止访问解析到内网或本机地址（${addr}）的主机：${parsed.hostname}`;
+        }
+      }
+    } catch {
+      return `无法解析主机地址：${parsed.hostname}`;
+    }
+  }
+  return null;
 }
 
 function stripHtml(raw: string): string {
@@ -331,17 +419,15 @@ export async function executeBuiltinTool(
       }
       case "web_fetch": {
         const rawUrl = String(args.url ?? "").trim();
-        let parsed: URL;
+        let currentUrl: URL;
         try {
-          parsed = new URL(rawUrl);
+          currentUrl = new URL(rawUrl);
         } catch {
           return { ok: false, output: `无效网址：${rawUrl}` };
         }
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          return { ok: false, output: "只允许 http:// 或 https:// 协议。" };
-        }
-        if (!ctx.allowLocalWebFetch && isBlockedHostname(parsed.hostname)) {
-          return { ok: false, output: `已阻止访问内网或本机地址：${parsed.hostname}` };
+        const initialErr = await validateWebFetchTarget(currentUrl, ctx);
+        if (initialErr) {
+          return { ok: false, output: initialErr };
         }
         const fetchImpl = ctx.fetchImpl ?? fetch;
         const timeout = AbortSignal.timeout(15_000);
@@ -350,12 +436,39 @@ export async function executeBuiltinTool(
         timeout.addEventListener("abort", abort, { once: true });
         ctx.signal?.addEventListener("abort", abort, { once: true });
         try {
-          const response = await fetchImpl(parsed.toString(), {
-            method: "GET",
-            redirect: "follow",
-            signal: controller.signal,
-            headers: { "user-agent": "yishitang-harness/0.1" },
-          });
+          let response: Response | null = null;
+          for (let hop = 0; hop <= MAX_WEB_REDIRECTS; hop += 1) {
+            response = await fetchImpl(currentUrl.toString(), {
+              method: "GET",
+              redirect: "manual",
+              signal: controller.signal,
+              headers: { "user-agent": `yishitang-harness/${HARNESS_VERSION}` },
+            });
+            if (!REDIRECT_STATUSES.has(response.status)) {
+              break;
+            }
+            if (hop === MAX_WEB_REDIRECTS) {
+              return { ok: false, output: `重定向次数过多（超过 ${MAX_WEB_REDIRECTS} 次），已中止抓取。` };
+            }
+            const location = response.headers.get("location");
+            if (!location) {
+              return { ok: false, output: `重定向响应（HTTP ${response.status}）缺少 Location 头。` };
+            }
+            let nextUrl: URL;
+            try {
+              nextUrl = new URL(location, currentUrl);
+            } catch {
+              return { ok: false, output: `重定向目标无效：${location}` };
+            }
+            const redirectErr = await validateWebFetchTarget(nextUrl, ctx);
+            if (redirectErr) {
+              return { ok: false, output: `重定向目标被拦截：${redirectErr}` };
+            }
+            currentUrl = nextUrl;
+          }
+          if (!response) {
+            return { ok: false, output: "未能获取网页响应。" };
+          }
           const contentType = response.headers.get("content-type") ?? "";
           const raw = await response.text();
           const cleaned = contentType.includes("html") ? stripHtml(raw) : raw;
@@ -381,7 +494,7 @@ export async function executeBuiltinTool(
         const url = `${base}${endpoint}`;
         const headers: Record<string, string> = {
           accept: "application/vnd.github+json",
-          "user-agent": "yishitang-harness/0.1",
+          "user-agent": `yishitang-harness/${HARNESS_VERSION}`,
         };
         if (ctx.githubToken) {
           headers.authorization = `Bearer ${ctx.githubToken}`;
@@ -398,6 +511,7 @@ export async function executeBuiltinTool(
         try {
           const response = await fetchImpl(url, {
             method,
+            redirect: "error",
             headers,
             body: hasBody ? JSON.stringify(args.body) : undefined,
             signal: controller.signal,

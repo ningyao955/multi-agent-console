@@ -900,7 +900,7 @@ export class HarnessRuntime {
           toolCallId: call.id,
           args: call.arguments,
           permissionMode,
-          requireCommandApproval: Boolean(request.taskId),
+          requireCommandApproval: true,
           ephemeralSecretList,
         });
 

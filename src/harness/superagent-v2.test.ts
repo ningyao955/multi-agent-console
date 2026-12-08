@@ -25,6 +25,7 @@ import {
 } from "./sandbox";
 import { createHarnessServer } from "./server";
 import { LocalKeyStore } from "./storage";
+import { listTaskWorkspaces, prepareTaskWorkspace, runGitWithLockRetry } from "./workspaces";
 
 const LEAD_AGENT: HarnessAgentSpec = {
   id: "agent-lead",
@@ -365,6 +366,10 @@ test("Parallel DAG scheduler rejects cycles, runs independent nodes concurrently
     let activeNow = 0;
     let peakConcurrency = 0;
     let downstreamSaw: Record<string, string> = {};
+    let releaseBarrier!: () => void;
+    const bothEnteredBarrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
 
     const run = await scheduler.executePlan(
       {
@@ -388,13 +393,21 @@ test("Parallel DAG scheduler rejects cycles, runs independent nodes concurrently
       async ({ node, workspaceDir, upstreamOutputs }) => {
         activeNow += 1;
         if (activeNow > peakConcurrency) peakConcurrency = activeNow;
-        await new Promise((r) => setTimeout(r, 80));
-
         if (node.id === "fe" || node.id === "be") {
+          if (activeNow >= 2) {
+            releaseBarrier();
+          } else {
+            await Promise.race([
+              bothEnteredBarrier,
+              new Promise((r) => setTimeout(r, 5_000)),
+            ]);
+          }
           const fname = node.id === "fe" ? "frontend.txt" : "backend.txt";
           await writeFile(path.join(workspaceDir, fname), `from-${node.id}\n`, "utf8");
-          execFileSync("git", ["add", fname], { cwd: workspaceDir, stdio: "ignore" });
-          execFileSync("git", ["commit", "-m", `feat: ${node.id}`], { cwd: workspaceDir, stdio: "ignore" });
+          const addRes = await runGitWithLockRetry(workspaceDir, ["add", fname]);
+          assert.equal(addRes.ok, true, `git add failed for ${node.id}: ${addRes.stderr}`);
+          const commitRes = await runGitWithLockRetry(workspaceDir, ["commit", "-m", `feat: ${node.id}`]);
+          assert.equal(commitRes.ok, true, `git commit failed for ${node.id}: ${commitRes.stderr}`);
         } else {
           downstreamSaw = { ...upstreamOutputs };
         }
@@ -415,6 +428,28 @@ test("Parallel DAG scheduler rejects cycles, runs independent nodes concurrently
     assert.match(mergedFe, /from-fe/);
     assert.match(mergedBe, /from-be/);
 
+    // Verify 4-way concurrent worktree creation on the same git repo never fails on .git lock contention
+    const parallelWorkspaces = await Promise.all(
+      ["p1", "p2", "p3", "p4"].map((id) =>
+        prepareTaskWorkspace({
+          dataDir,
+          taskId: `stress-${id}`,
+          sourceWorkspaceRoot: repoDir,
+        }),
+      ),
+    );
+    for (const ws of parallelWorkspaces) {
+      assert.equal(ws.mode, "git_worktree", `concurrent worktree ${ws.taskId} must not degrade to plain directory`);
+      assert.ok(ws.branchName);
+    }
+    const indexedWorkspaces = await listTaskWorkspaces(dataDir);
+    for (const id of ["p1", "p2", "p3", "p4"]) {
+      assert.ok(
+        indexedWorkspaces.some((w) => w.taskId === `stress-${id}`),
+        `workspace index must preserve stress-${id} without lost concurrent writes`,
+      );
+    }
+
     // Verify clean conflict detection and abort when two branches touch the same line
     const conflictRun = await scheduler.executePlan(
       {
@@ -430,8 +465,10 @@ test("Parallel DAG scheduler rejects cycles, runs independent nodes concurrently
       },
       async ({ node, workspaceDir }) => {
         await writeFile(path.join(workspaceDir, "shared.txt"), `line1=${node.id}\n`, "utf8");
-        execFileSync("git", ["add", "shared.txt"], { cwd: workspaceDir, stdio: "ignore" });
-        execFileSync("git", ["commit", "-m", `change ${node.id}`], { cwd: workspaceDir, stdio: "ignore" });
+        const addRes = await runGitWithLockRetry(workspaceDir, ["add", "shared.txt"]);
+        assert.equal(addRes.ok, true, `git add failed for ${node.id}: ${addRes.stderr}`);
+        const commitRes = await runGitWithLockRetry(workspaceDir, ["commit", "-m", `change ${node.id}`]);
+        assert.equal(commitRes.ok, true, `git commit failed for ${node.id}: ${commitRes.stderr}`);
         return { ok: true, output: node.id };
       },
     );
@@ -633,9 +670,11 @@ test("Harness HTTP server exposes /budget, /memory, /dag, /ci-healer, and /sandb
   });
 
   try {
+    const authHeaders = { Authorization: `Bearer ${server.authToken}` };
+
     const bPut = await fetch(`${server.url}/budget/proj-1`, {
       method: "PUT",
-      headers: { "content-type": "application/json" },
+      headers: { ...authHeaders, "content-type": "application/json" },
       body: JSON.stringify({ maxTokensPerTurn: 88_000 }),
     });
     assert.equal(bPut.status, 200);
@@ -644,27 +683,30 @@ test("Harness HTTP server exposes /budget, /memory, /dag, /ci-healer, and /sandb
 
     const mPost = await fetch(`${server.url}/memory/proj-1`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { ...authHeaders, "content-type": "application/json" },
       body: JSON.stringify({ kind: "rule", title: "测试规范", content: "必须先跑 lint" }),
     });
     assert.equal(mPost.status, 201);
     const mCreated = (await mPost.json()) as { entry: { id: string } };
 
-    const mGet = await fetch(`${server.url}/memory/proj-1`);
+    const mGet = await fetch(`${server.url}/memory/proj-1`, { headers: authHeaders });
     assert.equal(mGet.status, 200);
     const mList = (await mGet.json()) as { entries: { id: string }[] };
     assert.equal(mList.entries.length, 1);
 
-    const mDel = await fetch(`${server.url}/memory/proj-1/${mCreated.entry.id}`, { method: "DELETE" });
+    const mDel = await fetch(`${server.url}/memory/proj-1/${mCreated.entry.id}`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
     assert.equal(mDel.status, 200);
 
-    const dagRes = await fetch(`${server.url}/dag/proj-1`);
+    const dagRes = await fetch(`${server.url}/dag/proj-1`, { headers: authHeaders });
     assert.equal(dagRes.status, 200);
 
-    const ciRes = await fetch(`${server.url}/ci-healer/status`);
+    const ciRes = await fetch(`${server.url}/ci-healer/status`, { headers: authHeaders });
     assert.equal(ciRes.status, 200);
 
-    const sbRes = await fetch(`${server.url}/sandbox/status`);
+    const sbRes = await fetch(`${server.url}/sandbox/status`, { headers: authHeaders });
     assert.equal(sbRes.status, 200);
     const sbJson = (await sbRes.json()) as { status: { docker: { available: boolean; version?: string } } };
     assert.equal(sbJson.status.docker.available, true);
@@ -841,9 +883,16 @@ test("DAG merge_dag_branches always requires approval and dispatch_parallel_plan
       assert.equal(runs2[0]?.mergeResult?.attempted, false, "rejected merge must NOT execute git merge");
       assert.equal(runs2[0]?.mergeResult?.ok, false);
 
-      // Explicit manual merge via POST /dag/:dagId/merge succeeds after inspection.
+      // Unauthenticated local process cannot trigger manual DAG merge
+      const unauthManual = await fetch(`${server.url}/dag/${encodeURIComponent(runs2[0]!.dagId)}/merge`, {
+        method: "POST",
+      });
+      assert.equal(unauthManual.status, 401);
+
+      // Explicit manual merge via POST /dag/:dagId/merge succeeds after inspection with Bearer auth.
       const manualRes = await fetch(`${server.url}/dag/${encodeURIComponent(runs2[0]!.dagId)}/merge`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${server.authToken}` },
       });
       assert.equal(manualRes.status, 200);
       const manualBody = (await manualRes.json()) as { run: { mergeResult?: { attempted: boolean; ok: boolean } } };

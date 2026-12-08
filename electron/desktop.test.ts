@@ -60,23 +60,41 @@ test("bundled harness-cli.cjs runs standalone on plain Node without tsx and answ
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "yishitang-cli-"));
   const port = await findFreePort(0, "127.0.0.1");
+  const testToken = "desktop-cli-test-token-1234567890";
   const child = spawn(
     process.execPath,
     [bundledCli, "serve", "--port", String(port), "--workspace", tmpDir, "--data-dir", tmpDir],
     {
       cwd: tmpDir,
+      env: { ...process.env, YISHITANG_HARNESS_TOKEN: testToken },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
 
   try {
-    const ready = await waitForHttpReady(`http://127.0.0.1:${port}/health`, 10_000);
+    const ready = await waitForHttpReady(`http://127.0.0.1:${port}/health`, 10_000, {
+      headers: { Authorization: `Bearer ${testToken}` },
+    });
     assert.equal(ready, true);
-    const res = await fetch(`http://127.0.0.1:${port}/health`);
+
+    const unauthPending = await fetch(`http://127.0.0.1:${port}/requests/pending`);
+    assert.equal(unauthPending.status, 401);
+
+    const res = await fetch(`http://127.0.0.1:${port}/health`, {
+      headers: { Authorization: `Bearer ${testToken}` },
+    });
     assert.equal(res.status, 200);
-    const health = (await res.json()) as { ok: boolean; service: string; dataDir: string };
+    const health = (await res.json()) as {
+      ok: boolean;
+      service: string;
+      version: string;
+      authenticated?: boolean;
+      dataDir: string;
+    };
     assert.equal(health.ok, true);
     assert.equal(health.service, "yishitang-harness");
+    assert.equal(health.authenticated, true);
+    assert.equal(health.version, "0.3.4");
     assert.equal(path.resolve(health.dataDir), path.resolve(tmpDir));
   } finally {
     child.kill();
@@ -99,6 +117,7 @@ test("bundled harness-cli.cjs runs supervise on plain Node and exposes active wa
   const bundledCli = path.join(rootDir, "dist-electron", "harness-cli.cjs");
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "yishitang-supervise-"));
   const port = await findFreePort(0, "127.0.0.1");
+  const testToken = "desktop-supervise-token-9876543210";
   const child = spawn(
     process.execPath,
     [
@@ -115,19 +134,29 @@ test("bundled harness-cli.cjs runs supervise on plain Node and exposes active wa
     ],
     {
       cwd: tmpDir,
+      env: { ...process.env, YISHITANG_HARNESS_TOKEN: testToken },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
 
   let harnessPid: number | undefined;
   try {
-    const ready = await waitForHttpReady(`http://127.0.0.1:${port}/health`, 10_000);
+    const ready = await waitForHttpReady(`http://127.0.0.1:${port}/health`, 10_000, {
+      headers: { Authorization: `Bearer ${testToken}` },
+    });
     assert.equal(ready, true);
 
-    const healthRes = await fetch(`http://127.0.0.1:${port}/health`);
+    const unauthWd = await fetch(`http://127.0.0.1:${port}/watchdog/status`);
+    assert.equal(unauthWd.status, 401);
+
+    const healthRes = await fetch(`http://127.0.0.1:${port}/health`, {
+      headers: { Authorization: `Bearer ${testToken}` },
+    });
     assert.equal(healthRes.status, 200);
 
-    const wdRes = await fetch(`http://127.0.0.1:${port}/watchdog/status`);
+    const wdRes = await fetch(`http://127.0.0.1:${port}/watchdog/status`, {
+      headers: { Authorization: `Bearer ${testToken}` },
+    });
     assert.equal(wdRes.status, 200);
     const wdBody = (await wdRes.json()) as {
       status?: { active?: boolean; harnessPid?: number };

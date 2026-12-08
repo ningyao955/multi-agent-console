@@ -214,6 +214,8 @@ export interface HarnessHealth {
   ok: true;
   service: "yishitang-harness";
   version: string;
+  authRequired?: boolean;
+  authenticated?: boolean;
   workspaceRoot: string;
   dataDir: string;
   activeTurns: number;

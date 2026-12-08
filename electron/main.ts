@@ -1,10 +1,13 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, BrowserWindow, dialog, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { findFreePort, resolveAppPaths, waitForHttpReady } from "./runtime-helpers";
 import { DesktopUpdater } from "./updater";
+
+const HARNESS_CONFIG_CHANNEL = "yishitang:harness:get-config";
 
 const children: ChildProcess[] = [];
 let mainWindow: BrowserWindow | null = null;
@@ -119,6 +122,25 @@ async function bootDesktop() {
 
   const harnessPort = await findFreePort(3141, "127.0.0.1");
   const harnessUrl = `http://127.0.0.1:${harnessPort}`;
+  // Per-launch ephemeral Bearer token kept strictly in memory (never on disk or argv).
+  const harnessToken = crypto.randomBytes(32).toString("hex");
+
+  ipcMain.removeAllListeners(HARNESS_CONFIG_CHANNEL);
+  ipcMain.on(HARNESS_CONFIG_CHANNEL, (event) => {
+    const frameUrl = event.senderFrame?.url ?? "";
+    const isLocalFrame =
+      /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(frameUrl);
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      event.sender === mainWindow.webContents &&
+      isLocalFrame
+    ) {
+      event.returnValue = { harnessUrl, harnessToken };
+      return;
+    }
+    event.returnValue = null;
+  });
 
   // Show the window immediately with a clean dark splash screen so double-clicking gives instant feedback.
   mainWindow = new BrowserWindow({
@@ -150,6 +172,24 @@ async function bootDesktop() {
     return { action: "deny" };
   });
 
+  mainWindow.webContents.on("will-navigate", (event, navUrl) => {
+    if (
+      navUrl.startsWith("data:") ||
+      /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(navUrl)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    try {
+      const parsed = new URL(navUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        void shell.openExternal(navUrl);
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  });
+
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
@@ -169,6 +209,7 @@ async function bootDesktop() {
     paths.harnessCliPath,
     ["supervise", "--port", String(harnessPort), "--workspace", defaultWorkspace, "--data-dir", dataDir],
     dataDir,
+    { YISHITANG_HARNESS_TOKEN: harnessToken },
   );
 
   let targetUrl = process.env.ELECTRON_RENDERER_URL?.trim();
@@ -186,7 +227,9 @@ async function bootDesktop() {
       })();
 
   const [harnessOk, uiOk] = await Promise.all([
-    waitForHttpReady(`${harnessUrl}/health`, 20_000),
+    waitForHttpReady(`${harnessUrl}/health`, 20_000, {
+      headers: { Authorization: `Bearer ${harnessToken}` },
+    }),
     uiReadyPromise,
   ]);
 

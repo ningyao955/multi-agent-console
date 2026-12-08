@@ -11,8 +11,7 @@ import { defaultMonitors } from "@/lib/domain/project";
 export type KeyEncryptionScheme =
   | "dpapi-aes-256-gcm"
   | "keychain-aes-256-gcm"
-  | "libsecret-aes-256-gcm"
-  | "aes-256-gcm";
+  | "libsecret-aes-256-gcm";
 
 export interface MasterKeyMaterial {
   key: Buffer;
@@ -21,6 +20,17 @@ export interface MasterKeyMaterial {
 
 export interface MasterKeyProvider {
   loadOrCreate(): Promise<MasterKeyMaterial>;
+}
+
+export interface OsKeyProtectorOps {
+  dpapiProtect?: (rawKey: Buffer) => Promise<string | null>;
+  dpapiUnprotect?: (protectedB64: string) => Promise<Buffer | null>;
+  runProcess?: (
+    command: string,
+    args: string[],
+    stdinText: string,
+    timeoutMs?: number,
+  ) => Promise<{ ok: boolean; stdout: string; stderr: string }>;
 }
 
 interface StoredKeyRecord {
@@ -148,32 +158,48 @@ async function atomicWriteText(filePath: string, text: string, mode = 0o600): Pr
 export function createDefaultMasterKeyProvider(
   dataDir: string,
   platform: NodeJS.Platform = process.platform,
+  ops?: OsKeyProtectorOps,
 ): MasterKeyProvider {
   const masterKeyPath = path.join(dataDir, ".master.key");
   const service = keychainServiceName(dataDir);
+  const protectWithDpapi = ops?.dpapiProtect ?? dpapiProtect;
+  const unprotectWithDpapi = ops?.dpapiUnprotect ?? dpapiUnprotect;
+  const runOsTool = ops?.runProcess ?? runProcessWithStdin;
+
+  async function tryUnlinkLegacyMasterKey(): Promise<void> {
+    try {
+      await unlink(masterKeyPath);
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") throw error;
+    }
+  }
 
   return {
     async loadOrCreate(): Promise<MasterKeyMaterial> {
       // 1. Windows: native DPAPI ProtectedData (CurrentUser) wrapping a 32-byte master key.
+      // Fail-closed: never fall back to storing a plaintext master key on disk.
       if (platform === "win32") {
         try {
           const existing = (await readFile(masterKeyPath, "utf8")).trim();
           if (existing.startsWith(DPAPI_PREFIX)) {
-            const raw = await dpapiUnprotect(existing.slice(DPAPI_PREFIX.length));
-            if (raw) return { key: raw, scheme: "dpapi-aes-256-gcm" };
-            throw new Error("无法通过 Windows DPAPI 解密本机主密钥。");
+            const raw = await unprotectWithDpapi(existing.slice(DPAPI_PREFIX.length));
+            if (raw && raw.length === 32) return { key: raw, scheme: "dpapi-aes-256-gcm" };
+            throw new Error("无法通过 Windows DPAPI 解密本机主密钥，已拒绝读取或回退明文。");
           }
           if (existing.startsWith(LOCAL_KEY_PREFIX)) {
             const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
             if (raw.length === 32) {
-              const upgraded = await dpapiProtect(raw);
+              const upgraded = await protectWithDpapi(raw);
               if (upgraded) {
                 await atomicWriteText(masterKeyPath, `${DPAPI_PREFIX}${upgraded}\n`, 0o600);
                 return { key: raw, scheme: "dpapi-aes-256-gcm" };
               }
-              return { key: raw, scheme: "aes-256-gcm" };
+              throw new Error(
+                "安全拒绝：Windows DPAPI 主密钥加密失败，已拒绝继续使用旧版明文主密钥；请检查 Windows 凭据保护服务后重试。",
+              );
             }
           }
+          throw new Error("本机主密钥文件格式异常，已拒绝覆盖或回退明文。");
         } catch (error) {
           if ((error as { code?: string }).code !== "ENOENT") {
             throw error;
@@ -181,18 +207,19 @@ export function createDefaultMasterKeyProvider(
         }
 
         const fresh = crypto.randomBytes(32);
-        const protectedB64 = await dpapiProtect(fresh);
+        const protectedB64 = await protectWithDpapi(fresh);
         if (protectedB64) {
           await atomicWriteText(masterKeyPath, `${DPAPI_PREFIX}${protectedB64}\n`, 0o600);
           return { key: fresh, scheme: "dpapi-aes-256-gcm" };
         }
-        await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
-        return { key: fresh, scheme: "aes-256-gcm" };
+        throw new Error(
+          "安全拒绝：Windows DPAPI 主密钥加密失败，已拒绝保存密钥（不会退回明文落盘）。",
+        );
       }
 
       // 2. macOS: login Keychain via `security` CLI (stdin mode avoids leaking key in argv).
       if (platform === "darwin") {
-        const found = await runProcessWithStdin(
+        const found = await runOsTool(
           "security",
           ["find-generic-password", "-s", service, "-a", "yishitang", "-w"],
           "",
@@ -201,18 +228,33 @@ export function createDefaultMasterKeyProvider(
           const raw = Buffer.from(found.stdout.trim(), "base64");
           if (raw.length === 32) return { key: raw, scheme: "keychain-aes-256-gcm" };
         }
-        // Check local fallback file before generating a brand-new key.
+        // Upgrade any legacy plaintext local-v1 file into Keychain and delete the plaintext file.
         try {
           const existing = (await readFile(masterKeyPath, "utf8")).trim();
           if (existing.startsWith(LOCAL_KEY_PREFIX)) {
             const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
-            if (raw.length === 32) return { key: raw, scheme: "aes-256-gcm" };
+            if (raw.length === 32) {
+              const migrated = await runOsTool(
+                "security",
+                ["-i"],
+                `add-generic-password -U -s ${service} -a yishitang -w ${raw.toString("base64")}\n`,
+              );
+              if (migrated.ok) {
+                await tryUnlinkLegacyMasterKey();
+                return { key: raw, scheme: "keychain-aes-256-gcm" };
+              }
+              throw new Error(
+                "安全拒绝：macOS 钥匙串写入失败，已拒绝继续使用旧版明文主密钥。",
+              );
+            }
           }
-        } catch {
-          // Proceed to generate
+        } catch (error) {
+          if ((error as { code?: string }).code !== "ENOENT") {
+            throw error;
+          }
         }
         const fresh = crypto.randomBytes(32);
-        const stored = await runProcessWithStdin(
+        const stored = await runOsTool(
           "security",
           ["-i"],
           `add-generic-password -U -s ${service} -a yishitang -w ${fresh.toString("base64")}\n`,
@@ -220,13 +262,14 @@ export function createDefaultMasterKeyProvider(
         if (stored.ok) {
           return { key: fresh, scheme: "keychain-aes-256-gcm" };
         }
-        await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
-        return { key: fresh, scheme: "aes-256-gcm" };
+        throw new Error(
+          "安全拒绝：macOS 钥匙串（Keychain）主密钥存储失败，已拒绝保存密钥（不会退回明文落盘）。",
+        );
       }
 
-      // 3. Linux: libsecret (`secret-tool`) when available, else 0600 local master key file.
+      // 3. Linux: libsecret (`secret-tool`) only — fail closed if Secret Service is unavailable.
       if (platform === "linux") {
-        const found = await runProcessWithStdin(
+        const found = await runOsTool(
           "secret-tool",
           ["lookup", "service", service, "account", "yishitang"],
           "",
@@ -239,13 +282,28 @@ export function createDefaultMasterKeyProvider(
           const existing = (await readFile(masterKeyPath, "utf8")).trim();
           if (existing.startsWith(LOCAL_KEY_PREFIX)) {
             const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
-            if (raw.length === 32) return { key: raw, scheme: "aes-256-gcm" };
+            if (raw.length === 32) {
+              const migrated = await runOsTool(
+                "secret-tool",
+                ["store", "--label=Yishitang Key Vault", "service", service, "account", "yishitang"],
+                raw.toString("base64"),
+              );
+              if (migrated.ok) {
+                await tryUnlinkLegacyMasterKey();
+                return { key: raw, scheme: "libsecret-aes-256-gcm" };
+              }
+              throw new Error(
+                "安全拒绝：Linux 系统钥匙串（secret-tool / libsecret）写入失败，已拒绝继续使用旧版明文主密钥。",
+              );
+            }
           }
-        } catch {
-          // Proceed to generate
+        } catch (error) {
+          if ((error as { code?: string }).code !== "ENOENT") {
+            throw error;
+          }
         }
         const fresh = crypto.randomBytes(32);
-        const stored = await runProcessWithStdin(
+        const stored = await runOsTool(
           "secret-tool",
           ["store", "--label=Yishitang Key Vault", "service", service, "account", "yishitang"],
           fresh.toString("base64"),
@@ -253,23 +311,15 @@ export function createDefaultMasterKeyProvider(
         if (stored.ok) {
           return { key: fresh, scheme: "libsecret-aes-256-gcm" };
         }
-        await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
-        return { key: fresh, scheme: "aes-256-gcm" };
+        throw new Error(
+          "安全拒绝：Linux 系统钥匙串（secret-tool / libsecret）不可用，已拒绝保存密钥（不会退回明文落盘）。",
+        );
       }
 
-      // 4. Other platforms: 0600 local master key file + AES-256-GCM.
-      try {
-        const existing = (await readFile(masterKeyPath, "utf8")).trim();
-        if (existing.startsWith(LOCAL_KEY_PREFIX)) {
-          const raw = Buffer.from(existing.slice(LOCAL_KEY_PREFIX.length), "base64");
-          if (raw.length === 32) return { key: raw, scheme: "aes-256-gcm" };
-        }
-      } catch {
-        // Generate new key
-      }
-      const fresh = crypto.randomBytes(32);
-      await atomicWriteText(masterKeyPath, `${LOCAL_KEY_PREFIX}${fresh.toString("base64")}\n`, 0o600);
-      return { key: fresh, scheme: "aes-256-gcm" };
+      // 4. Unsupported platforms: fail closed rather than writing plaintext master key.
+      throw new Error(
+        `安全拒绝：当前平台（${platform}）不支持受系统保护的主密钥存储，已拒绝保存密钥（不会退回明文落盘）。`,
+      );
     },
   };
 }

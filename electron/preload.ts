@@ -2,7 +2,24 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { DesktopUpdateState } from "../src/lib/harness/updater";
 import { parseHarnessUrlArg } from "./runtime-helpers";
 
-const harnessUrl = parseHarnessUrlArg(process.argv) ?? "http://127.0.0.1:3141";
+const HARNESS_CONFIG_CHANNEL = "yishitang:harness:get-config";
+
+let ipcHarnessConfig: { harnessUrl?: string; harnessToken?: string } | null = null;
+try {
+  ipcHarnessConfig = ipcRenderer.sendSync(HARNESS_CONFIG_CHANNEL) as {
+    harnessUrl?: string;
+    harnessToken?: string;
+  } | null;
+} catch {
+  ipcHarnessConfig = null;
+}
+
+const harnessUrl =
+  ipcHarnessConfig?.harnessUrl?.trim().replace(/\/+$/, "") ||
+  parseHarnessUrlArg(process.argv) ||
+  "http://127.0.0.1:3141";
+
+const harnessToken = ipcHarnessConfig?.harnessToken?.trim() || undefined;
 
 const UPDATE_CHANNELS = {
   getState: "yishitang:update:get-state",
@@ -16,6 +33,7 @@ const UPDATE_CHANNELS = {
 contextBridge.exposeInMainWorld("__YISHITANG_DESKTOP__", {
   isDesktop: true,
   harnessUrl,
+  harnessToken,
   platform: process.platform,
   updater: {
     getState: () => ipcRenderer.invoke(UPDATE_CHANNELS.getState) as Promise<DesktopUpdateState>,

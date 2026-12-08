@@ -10,6 +10,7 @@ import type {
 import type { IntakeManager } from "./intake";
 import type { FetchLike } from "./llm-client";
 import type { LocalKeyStore } from "./storage";
+import { HARNESS_VERSION } from "./version";
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_SEEN_IDS = 500;
@@ -296,7 +297,7 @@ export class GitHubPoller {
 
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
-      "User-Agent": "yishitang-harness/0.1.0",
+      "User-Agent": `yishitang-harness/${HARNESS_VERSION}`,
     };
     if (token.secret) {
       headers.Authorization = `Bearer ${token.secret}`;

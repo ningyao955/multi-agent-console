@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { DEFAULT_HARNESS_PORT } from "@/lib/harness/protocol";
 import { createNodeHarnessSpawner, HarnessSupervisor } from "./external-watchdog";
@@ -39,10 +40,19 @@ function parseArgs(argv: string[]) {
 
 async function main() {
   const { subcommand, port, workspaceRoot, dataDir, intervalMs, stallMs } = parseArgs(process.argv);
+  const authToken =
+    process.env.YISHITANG_HARNESS_TOKEN?.trim() || crypto.randomBytes(32).toString("hex");
+  const tokenFromEnv = Boolean(process.env.YISHITANG_HARNESS_TOKEN?.trim());
+
   if (subcommand === "serve") {
-    const handle = await createHarnessServer({ port, workspaceRoot, dataDir });
+    const handle = await createHarnessServer({ port, workspaceRoot, dataDir, authToken });
     console.log(`[yishitang-harness] listening on ${handle.url}`);
     console.log(`[yishitang-harness] workspace=${workspaceRoot} dataDir=${dataDir}`);
+    if (!tokenFromEnv) {
+      console.log(
+        "[yishitang-harness] bearer auth enabled with ephemeral token (set YISHITANG_HARNESS_TOKEN to share with a local dev UI)",
+      );
+    }
 
     const shutdown = async () => {
       await handle.close();
@@ -63,6 +73,7 @@ async function main() {
     const supervisor = new HarnessSupervisor({
       dataDir,
       harnessUrl,
+      authToken,
       intervalMs,
       stallTimeoutMs: stallMs,
       spawnChild: createNodeHarnessSpawner({
@@ -70,6 +81,7 @@ async function main() {
         port,
         workspaceRoot,
         dataDir,
+        authToken,
       }),
       onIncident: (incident) => {
         console.warn(`[yishitang-watchdog] ${incident.kind}: ${incident.detail}`);
