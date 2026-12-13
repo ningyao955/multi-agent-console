@@ -15,9 +15,10 @@ export interface GuardInput {
 
 /**
  * Local and deployed host guard.
- * localhost and 127.0.0.1 stay on http. Any other host must be HTTPS and
- * send an Origin of https://that-host. A cross-site fetch is refused even
- * when the Origin matches.
+ * localhost and 127.0.0.1 stay on http. Any other host must be HTTPS, allow
+ * same-origin GET without an Origin header, and require an Origin of
+ * https://that-host on non-GET requests (and whenever Origin is sent).
+ * A cross-site fetch is refused even when the Origin matches.
  */
 export function authorizeLocal(input: GuardInput): GuardResult {
   const host = input.host?.trim() ?? "";
@@ -28,8 +29,10 @@ export function authorizeLocal(input: GuardInput): GuardResult {
   const https = requestIsHttps(input);
   if (!parsed.local && !https) return { ok: false, status: 403 };
   if (!parsed.local) {
-    if (input.origin !== expectedOrigin(parsed, true)) return { ok: false, status: 403 };
-  } else if (input.origin && input.origin !== `http://${host}`) {
+    if (input.origin != null && input.origin !== expectedOrigin(parsed, true)) {
+      return { ok: false, status: 403 };
+    }
+  } else if (input.origin != null && input.origin !== `http://${host}`) {
     return { ok: false, status: 403 };
   }
   if (input.secFetchSite?.trim().toLowerCase() === "cross-site") return { ok: false, status: 403 };

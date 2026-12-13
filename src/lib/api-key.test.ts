@@ -2177,6 +2177,110 @@ test("a deployed host must be allowlisted and https", async () => {
     { CONSOLE_ALLOWED_HOSTS: "console.example" },
   );
   assert.equal(allowed.status, 200);
+  const sameOriginGetWithoutOrigin = await handleCredentials(
+    new Request("https://console.example/api/providers/credentials", {
+      headers: {
+        host: "console.example",
+        "sec-fetch-site": "same-origin",
+        "x-forwarded-proto": "https",
+      },
+    }),
+    { CONSOLE_ALLOWED_HOSTS: "console.example" },
+  );
+  assert.equal(sameOriginGetWithoutOrigin.status, 200);
+  const crossSiteGetWithoutOrigin = await handleCredentials(
+    new Request("https://console.example/api/providers/credentials", {
+      headers: {
+        host: "console.example",
+        "sec-fetch-site": "cross-site",
+        "x-forwarded-proto": "https",
+      },
+    }),
+    { CONSOLE_ALLOWED_HOSTS: "console.example" },
+  );
+  assert.equal(crossSiteGetWithoutOrigin.status, 403);
+  const wrongOriginGet = await handleCredentials(
+    new Request("https://console.example/api/providers/credentials", {
+      headers: {
+        host: "console.example",
+        origin: "https://evil.example",
+        "x-forwarded-proto": "https",
+      },
+    }),
+    { CONSOLE_ALLOWED_HOSTS: "console.example" },
+  );
+  assert.equal(wrongOriginGet.status, 403);
+  assert.equal(
+    authorizeLocal({
+      method: "GET",
+      host: "console.example",
+      origin: "",
+      contentType: null,
+      forwardedProto: "https",
+      allowedHosts: "console.example",
+    }).ok,
+    false,
+  );
+  assert.equal(
+    authorizeLocal({
+      method: "GET",
+      host: "console.example:8443",
+      origin: null,
+      contentType: null,
+      secFetchSite: "same-origin",
+      forwardedProto: "https",
+      allowedHosts: "console.example:8443",
+    }).ok,
+    true,
+  );
+  assert.equal(
+    authorizeLocal({
+      method: "POST",
+      host: "console.example",
+      origin: null,
+      contentType: "application/json",
+      secFetchSite: "same-origin",
+      forwardedProto: "https",
+      allowedHosts: "console.example",
+    }).ok,
+    false,
+  );
+  assert.equal(
+    authorizeLocal({
+      method: "POST",
+      host: "console.example",
+      origin: "https://console.example",
+      contentType: "application/json",
+      secFetchSite: "same-origin",
+      forwardedProto: "https",
+      allowedHosts: "console.example",
+    }).ok,
+    true,
+  );
+  assert.equal(
+    authorizeLocal({
+      method: "POST",
+      host: "console.example:8443",
+      origin: "https://console.example",
+      contentType: "application/json",
+      secFetchSite: "same-origin",
+      forwardedProto: "https",
+      allowedHosts: "console.example:8443",
+    }).ok,
+    false,
+  );
+  assert.equal(
+    authorizeLocal({
+      method: "POST",
+      host: "console.example:8443",
+      origin: "https://console.example:8443",
+      contentType: "application/json",
+      secFetchSite: "same-origin",
+      forwardedProto: "https",
+      allowedHosts: "console.example:8443",
+    }).ok,
+    true,
+  );
   const plain = await handleCredentials(
     new Request("http://console.example/api/providers/credentials", {
       headers: { host: "console.example", origin: "https://console.example" },
