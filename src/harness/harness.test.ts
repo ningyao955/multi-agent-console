@@ -590,11 +590,19 @@ test("pauseTurn and resumeTurn suspend and continue execution cleanly", async ()
     });
 
     const events: HarnessEvent[] = [];
-    let turnId = "";
+    let markPaused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      markPaused = resolve;
+    });
+    let pauseTriggered = false;
     runtime.eventLog.subscribe((evt) => {
       events.push(evt);
-      if (evt.type === "item.started" && evt.itemKind === "tool_result" && turnId) {
-        void runtime.pauseTurn(turnId);
+      if (evt.type === "item.started" && evt.itemKind === "tool_result" && !pauseTriggered) {
+        pauseTriggered = true;
+        void runtime.pauseTurn(evt.turnId);
+      }
+      if (evt.type === "item.started" && evt.status === "paused") {
+        markPaused();
       }
     });
 
@@ -619,8 +627,14 @@ test("pauseTurn and resumeTurn suspend and continue execution cleanly", async ()
       },
       { keysByProvider: { openai: CANARY_KEY } },
     );
-    turnId = started.turnId;
+    const turnId = started.turnId;
     await firstInFlight;
+    await Promise.race([
+      pausedPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Timed out waiting for paused event")), 5_000),
+      ),
+    ]);
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(llmCount, 1);
     assert.ok(events.some((e) => e.type === "item.started" && e.status === "paused"));
